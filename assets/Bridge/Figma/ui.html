@@ -1,0 +1,103 @@
+<!doctype html><meta charset="utf-8"><style>
+body{font:14px/1.6 system-ui;color:#182f36;margin:24px}button,select,a{display:block;box-sizing:border-box;width:100%;padding:11px;border:1px solid #ddd;border-radius:8px;margin:14px 0;font:inherit}button,a{background:#006d63;color:white;cursor:pointer;text-align:center}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 monospace}button:disabled{opacity:.5}
+</style>
+<pre id="log"></pre><details open><summary>AI 批量迁移 · 连接本机</summary>
+ <label>确认当前文件，粘贴当前画板的 Figma 链接<input id="target" type="url" style="width:100%"></label>
+ <label><input type="checkbox" id="confirmed">我已核对当前文件与链接一致（不同文件可有相同节点 ID）</label>
+ <input id="key"  type="password" placeholder="粘贴本端配对码"><button id="connect">连接并处理队列</button>
+ <small>请核对当前文件。连接后会自动处理任务。关闭插件可断开。</small></details><h2>批量导入到新页面</h2>
+<p>每次运行都会新建页面。请避免重复选择同一文件。</p>
+<input id="files" type="file" accept=".json" multiple>
+<p><label><input type="checkbox" id="layout">尝试恢复自动布局</label><br>
+<label><input type="checkbox" id="link">尝试关联同包内结构一致的实例</label></p>
+<button id="go">开始导入</button><div id="out"></div>
+<script>
+const $=id=>document.getElementById(id)
+let queue=[],report='',current='',url
+async function next(){
+ if(!queue.length){
+  $('go').disabled=false
+  url=URL.createObjectURL(new Blob([report],{type:'text/plain'}))
+  const a=document.createElement('a');a.href=url;a.download='Bridge-report.txt';a.textContent='保存完整报告';$('out').append(a);return
+ }
+ const f=queue.shift();current=f.name
+ $('log').textContent+='\n读取 '+current
+ try{
+  const pack=JSON.parse(await f.text())
+  parent.postMessage({pluginMessage:{nonce,pack,layout:$('layout').checked,link:$('link').checked}},'*')
+ }catch(e){report+=current+' '+e+'\n';$('log').textContent+=' 读取失败';next()}
+}
+$('go').onclick=()=>{
+ queue=Array.from($('files').files)
+ if(!queue.length){$('log').textContent='请先选择 .mg.json 文件';return}
+ if(url)URL.revokeObjectURL(url)
+ $('go').disabled=true;report='';$('log').textContent='';$('out').textContent='';next()
+}
+const manual=e=>{
+ const m=e.data.pluginMessage
+ if(!m)return
+ if(m.status)$('out').textContent=m.status
+ if(m.done){
+  $('out').textContent='';$('log').textContent+='\n'+m.summary
+  report+=current+' '+m.summary+'\n'+m.log.join('\n')+'\n\n';next()
+ }
+}
+const nonce=crypto.getRandomValues(new Uint32Array(4)).join('-')
+const role='fg'
+let session,identity,active=null
+function halt(err){
+ $('log').textContent=String(err)+'。请检查服务和任务状态，重新打开插件配对。'
+}
+async function rpc(body){
+ const rid=crypto.getRandomValues(new Uint32Array(4)).join("-");body={...body,rid}
+ let payload=JSON.stringify({...identity,v:3,session,...body})
+ if(body.pack&&new Blob([payload]).size>255*1024*1024)payload=JSON.stringify({...identity,v:3,session,rid,action:'result',i:body.i,part:body.part,error:'包过大，请降低 limit 或拆分选区'})
+ for(let attempt=0;;attempt++){
+ let response,reply
+ const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),90000)
+ try{
+ response=await fetch('http://localhost:38471/'+role,{signal:ctrl.signal,method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+$('key').value.trim()},body:payload})
+ reply=await response.json()
+ }catch(err){
+  if(attempt>=4)throw err
+  $('log').textContent='本机连接中断，正在重连 '+(attempt+1)+'/4'
+  await new Promise(resolve=>setTimeout(resolve,1000*2**attempt))
+  continue
+ }finally{clearTimeout(timer)}
+ if(!response.ok)throw Error(reply.error)
+ return reply
+ }
+}
+async function poll(){
+ try{
+  const task=await rpc({action:'poll'})
+  if(task.finished){$('log').textContent='本端已处理完，异常页 '+task.exceptions+'，请核对报告';return}
+  if(task.i===undefined){
+   $('log').textContent='队列状态 '+(task.wait||'等待源端')
+   setTimeout(poll,1800);return
+  }
+  active=task
+  $('log').textContent='正在处理第 '+(active.i+1)+' 页，第 '+(active.part+1)+' 批'
+  parent.postMessage({pluginMessage:{nonce,...task,expected:identity.doc}},'*')
+ }catch(e){halt(e)}
+}
+$('connect').onclick=()=>{
+ if(!$('confirmed').checked){$('log').textContent='请先核对文件并勾选确认';return}
+ if($('go').disabled||!$('key').value.trim())return
+ $('go').disabled=$('connect').disabled=$('key').disabled=true
+ $('log').textContent='正在请求文件信息'
+ session=Date.now()+'-'+Math.random()
+ parent.postMessage({pluginMessage:{nonce,inspect:true,url:$('target').value.trim()}},'*')
+}
+onmessage=async e=>{
+ if(!e.data||(e.data.pluginMessage||e.data).nonce!==nonce)return
+ if(!session)return manual(e)
+ const m=e.data.pluginMessage||e.data
+ if(m.error&&!identity){session=null;$('go').disabled=$('connect').disabled=$('key').disabled=false;$('log').textContent=m.error;return}
+ if(m.identity&&!identity){identity={doc:m.doc,fileKey:m.fileKey,nodeId:m.nodeId,verifiedKey:m.verifiedKey};return poll()}
+ if(m.status){$('log').textContent=m.status;return}
+ if(active===null||!(m.pack||m.done||m.error))return
+ const {i,part}=active;active=null
+ try{await rpc({...m,action:'result',i,part});poll()}catch(err){halt(err)}
+}
+</script>

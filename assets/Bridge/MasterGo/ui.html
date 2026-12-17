@@ -1,0 +1,99 @@
+<!doctype html><meta charset="utf-8"><style>
+body{font:14px/1.6 system-ui;color:#182f36;margin:24px}button,select,a{display:block;box-sizing:border-box;width:100%;padding:11px;border:1px solid #ddd;border-radius:8px;margin:14px 0;font:inherit}button,a{background:#006d63;color:white;cursor:pointer;text-align:center}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 monospace}button:disabled{opacity:.5}
+</style>
+<pre id="log"></pre><details open><summary>AI 批量迁移 V3.1 · 连接本机</summary>
+ <input id="key" type="password" placeholder="粘贴本端配对码"><button id="connect">连接并处理队列</button>
+ <small>请核对当前文件。连接后会自动处理任务。关闭插件可断开。</small></details><h2>导出设计稿</h2>首次建议选择一个有代表性的画板。
+<select id="scope"><option value="selection">选中的画板或图层</option><option value="page">当前页面</option><option value="id">按页面 ID 导出</option><option value="all">当前文件的全部页面</option></select>
+<input id="pageId" hidden placeholder="输入链接里的 page_id 值"><button id="go">生成本地迁移包</button><div id="out"></div>
+<script>
+const $=id=>document.getElementById(id)
+$('scope').onchange=()=>{$('pageId').hidden=$('scope').value!=='id'}
+let url
+const nonce=crypto.getRandomValues(new Uint32Array(4)).join('-')
+$('go').onclick=()=>{
+ if(url)URL.revokeObjectURL(url)
+ $('out').textContent='';$('go').disabled=true;$('log').textContent='正在读取…'
+ parent.postMessage({pluginMessage:{nonce,scope:$('scope').value,pageId:$('pageId').value.trim()}},'*')
+}
+const manual=e=>{
+ const m=e.data.pluginMessage||e.data
+ if(m.waitPage&&active){
+  active.tick=(active.tick||0)+1;active.last=m.last
+  return setTimeout(()=>parent.postMessage({pluginMessage:{nonce,...active,expected:identity.doc}},'*'),850)
+ }
+ if(m.status){$('log').textContent=m.status;return}
+ $('go').disabled=false
+ if(m.error)$('log').textContent=m.error
+ if(!m.pack)return
+ const p=m.pack,a=document.createElement('a')
+ url=URL.createObjectURL(new Blob([JSON.stringify(p)],{type:'application/json'}))
+ a.href=url;a.download=p.name.replace(/[\\/:*?"<>|]/g,'_')+'.mg.json';a.textContent='保存迁移包';$('out').append(a)
+ $('log').textContent=p.pages.map(page=>page.name+' ('+page.id+')').join('\n')+'\n'+p.pages.length+' 页 · '+p.count+' 层 · '+p.issues.length+' 条提示\n'+p.issues.slice(0,30).join('\n')
+}
+const role='mg'
+let session,identity,active=null,pieces={}
+function halt(err){
+ $('log').textContent=String(err)+'。请检查服务和任务状态，重新打开插件配对。'
+}
+async function rpc(body){
+ const rid=crypto.getRandomValues(new Uint32Array(4)).join("-");body={...body,rid}
+ let payload=JSON.stringify({...identity,v:3,session,...body})
+ if(body.pack&&new Blob([payload]).size>255*1024*1024)payload=JSON.stringify({...identity,v:3,session,rid,action:'result',i:body.i,part:body.part,error:'包过大，请降低 limit 或拆分选区'})
+ for(let attempt=0;;attempt++){
+ let response,reply
+ const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),90000)
+ try{
+ response=await fetch('http://127.0.0.1:38471/'+role,{signal:ctrl.signal,method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+$('key').value.trim()},body:payload})
+ reply=await response.json()
+ }catch(err){
+  if(attempt>=4)throw err
+  $('log').textContent='本机连接中断，正在重连 '+(attempt+1)+'/4'
+  await new Promise(resolve=>setTimeout(resolve,1000*2**attempt))
+  continue
+ }finally{clearTimeout(timer)}
+ if(!response.ok)throw Error(reply.error)
+ return reply
+ }
+}
+async function poll(){
+ try{
+  const task=await rpc({action:'poll'})
+  if(task.finished){$('log').textContent='本端已处理完，异常页 '+task.exceptions+'，请核对报告';return}
+  if(task.i===undefined){
+   $('log').textContent='队列状态 '+(task.wait||'等待源端')
+   setTimeout(poll,1800);return
+  }
+  pieces={};active=task
+  $('log').textContent='正在处理第 '+(active.i+1)+' 页，第 '+(active.part+1)+' 批'
+  parent.postMessage({pluginMessage:{nonce,...task,expected:identity.doc}},'*')
+ }catch(e){halt(e)}
+}
+$('connect').onclick=()=>{
+ if($('go').disabled||!$('key').value.trim())return
+ $('go').disabled=$('connect').disabled=$('key').disabled=true
+ $('log').textContent='正在请求文件信息';session=Date.now()+'-'+Math.random()
+ parent.postMessage({pluginMessage:{nonce,inspect:true}},'*')
+}
+onmessage=async e=>{
+ if(!e.data||(e.data.pluginMessage||e.data).nonce!==nonce)return
+ if(!session)return manual(e);$('log').textContent='已收到消息 '+Object.keys(e.data||{}).slice(0,4).join(',')
+ const m=e.data.pluginMessage||e.data
+ if(m.identity&&!identity){identity={doc:m.doc,fileKey:m.fileKey,ids:m.ids};return poll()}
+ if(m.waitPage&&active){
+  active.tick=(active.tick||0)+1;active.last=m.last
+  return setTimeout(()=>parent.postMessage({pluginMessage:{nonce,...active,expected:identity.doc}},'*'),850)
+ }
+ if(m.status){$('log').textContent=m.status;return}
+ if(m.piece&&active){const v=pieces[m.key]||(pieces[m.key]=[]);if(m.at!==v.length*196608)return halt('图片分块顺序异常');v.push(m.piece);return}
+ if(m.pack)for(const [key,size] of Object.entries(m.pack.images))if(typeof size==='number'){
+  const value=(pieces[key]||[]).join('')
+  if(atob(value).length!==size)return halt('图片分块长度异常')
+  m.pack.images[key]=value
+ }
+ pieces={}
+ if(active===null||!(m.pack||m.done||m.error))return
+ const {i,part}=active;active=null
+ try{await rpc({...m,action:'result',i,part});poll()}catch(err){halt(err)}
+}
+</script>

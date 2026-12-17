@@ -1,0 +1,6 @@
+{
+  "name": "Bridge OSS · 导出 V3",
+  "api": "1.0.0",
+  "main": "code.js",
+  "ui": "ui.html"
+}

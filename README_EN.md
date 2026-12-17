@@ -1,0 +1,29 @@
+# MasterGo → Figma
+
+[中文](README.md) · MIT · v0.1.0-beta
+
+Rebuild supported design layers on new Figma pages. Text stays editable, image fills can be replaced and supported shapes remain vectors. Unsupported content is reported. This independent project is unaffiliated with either product.
+
+## Try the plugins
+
+Use the desktop apps with development plugins enabled, export access to the source and edit access to the destination. Extract the release to a permanent folder. Import the manifest.json inside each corresponding folder under assets/Bridge through the development plugin menu. If an app requires its own ID, create a local development plugin and use its generated ID in a private copy of the manifest alongside code.js and ui.html.
+
+Run Bridge OSS in a blank Figma file and import [the fixture](examples/sample.mg.json). Expect two pages and five layers. Edit the text and replace an image. To migrate your own selection, export a .mg.json file in MasterGo and import it in Figma. Each manual import adds pages. Only import trusted packages. The plugin interface is in Chinese.
+
+## Local queue
+
+Install Node.js 18+ for batch mode. No npm packages or AI tools are required. Optionally install the entire directory under $CODEX_HOME/skills/ (default ~/.codex/skills/) and restart Codex. Keep any customized installation separate.
+
+Copy [the plan](examples/plan.example.json) outside the repository to ../my-plan.json. Replace the placeholders with unique source and destination pairs. Use a numeric MasterGo file ID as a string or a URL with a file parameter. Include an existing node-id in the Figma URL for validation. Choose "all" or a list of page IDs. The limit sets the number of top-level nodes per batch.
+
+```sh
+node scripts/setup.cjs
+node scripts/bridge.cjs batch ../my-job ../my-plan.json
+node scripts/bridge.cjs serve ../my-job
+```
+
+Setup checks local resources only. The server binds to 127.0.0.1 on port 38471. Open each pair of files and paste each temporary code into its respective plugin. Paste the target link into the Figma plugin as well. **Check the active file yourself.** The file key may be unavailable and node IDs can repeat across files. Keep both plugins open, avoid editing those files and work in another window. There is no desktop control. Clients may still sync designs to their own services. Protect job folders, codes and reports as confidential data.
+
+Check progress in another terminal with `node scripts/bridge.cjs status ../my-job`. Close plugins and stop the server with Ctrl+C before resolving issues. Resume with serve and fresh pairing codes. Interrupted imports require review. Use `node scripts/bridge.cjs resolve ../my-job 0 retry 0` for page index 0 in file index 0 only after confirming no writes. Use empty for confirmed empty source pages and done after manually completing and verifying an entire interrupted page. Partial writes are never rolled back automatically.
+
+Review reports and inspect the result. Fixed layouts, detached instances, flattened variant relationships and font substitutions are possible. Bitmaps remain bitmaps. Structural checks do not guarantee visual fidelity. Run `node --test tests/bridge.test.cjs` with the port free. Tests simulate editor APIs and exercise the local server. Real desktop and platform compatibility require separate testing.
