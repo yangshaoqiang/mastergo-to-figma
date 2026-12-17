@@ -38,8 +38,8 @@ function halt(err){
 }
 async function rpc(body){
  const rid=crypto.getRandomValues(new Uint32Array(4)).join("-");body={...body,rid}
- let payload=JSON.stringify({...identity,v:3,quality:1,session,...body})
- if(body.pack&&new Blob([payload]).size>255*1024*1024)payload=JSON.stringify({...identity,v:3,quality:1,session,rid,action:'result',i:body.i,part:body.part,error:'包过大，请降低 limit 或拆分选区'})
+ let payload=JSON.stringify({...identity,v:3,quality:2,session,...body})
+ if(body.pack&&new Blob([payload]).size>255*1024*1024)payload=JSON.stringify({...identity,v:3,quality:2,session,rid,action:'result',i:body.i,part:body.part,error:'包过大，请降低 limit 或拆分选区'})
  for(let attempt=0;;attempt++){
  let response,reply
  const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),90000)

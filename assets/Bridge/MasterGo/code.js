@@ -86,8 +86,7 @@ mg.ui.onmessage=async event=>{
       }
      }
      if(n.type==='PEN'&&n.penNetwork&&['nodes','paths','regions','ctrlNodes'].every(k=>n.penNetwork[k].length===0)){
-      a.type='VECTOR';a.emptyNetwork=true;a.paths=[];a.fills=await paints(n.fills);a.strokes=await paints(n.strokes)
-      warn('源矢量无锚点，保留空矢量');return a
+      throw Error('源矢量无锚点，请修复后重导')
      }
      if(Array.isArray(n.fills)&&n.fills.some(x=>x.type==='IMAGE'))throw Error('矢量含图片填充')
      const raw=await n.exportAsync({format:'SVG'})
@@ -100,8 +99,7 @@ mg.ui.onmessage=async event=>{
      if(!/<svg[\s>]/i.test(svg))throw Error('无 SVG 内容')
      if(/<(?:[\w-]+:)?(?:image|feImage|foreignObject|text)\b|data:image/i.test(svg))throw Error('SVG 内含图片或文字')
      if(n.type==='CONNECTOR')warn('连线可编辑，端点未绑定')
-     if(/<filter\b/i.test(svg))throw Error('SVG 滤镜边界不可靠，请在源副本提供原生矢量路径')
-     if(!/<(?:path|rect|circle|polygon|ellipse|line|polyline)\b/i.test(svg))throw Error('未导出路径 '+n.type+' '+JSON.stringify(n.penNetwork||{}).slice(0,500))
+     if(!/<(?:rect|circle|polygon|ellipse|line|polyline)\b|<path\b[^>]*\sd=["']\s*[Mm][^"']*\d/i.test(svg))throw Error('未导出有效路径，请检查源矢量')
      a.type='SVG';a.svg=svg;a.opacity=1;delete a.children
      return a
     }catch(err){e=err}

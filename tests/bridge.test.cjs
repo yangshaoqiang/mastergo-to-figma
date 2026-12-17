@@ -63,7 +63,7 @@ test('queue authentication, replay, batching, recovery and review',{timeout:1500
  async function rpc(role,body={},key=keys[role]){
   const identity=role==='mg'?{doc:plan[0].source,ids:['1:1','1:2','1:3']}:{doc:'DemoKey',fileKey:'DemoKey',nodeId:'1:2'}
   const r=await fetch('http://127.0.0.1:38471/'+role,{method:'POST',headers:{Authorization:'Bearer '+key},
-   body:JSON.stringify({...identity,v:3,quality:1,action:'poll',session:'test-session',rid:String(++serial),...body})})
+   body:JSON.stringify({...identity,v:3,quality:2,action:'poll',session:'test-session',rid:String(++serial),...body})})
   return r.json()
  }
  assert.ok((await rpc('mg',{},'bad')).error)
@@ -78,7 +78,7 @@ test('queue authentication, replay, batching, recovery and review',{timeout:1500
  assert.ok((await rpc('mg',first)).ok)
  assert.equal((await rpc('mg')).offset,10)
  await rpc('mg',{action:'result',i:0,part:1,pack:pack('1:1',['10'])})
- assert.ok((await rpc('fg',{quality:0})).error)
+ assert.ok((await rpc('fg',{quality:1})).error)
  const poll={rid:'22222222'}
  const task=await rpc('fg',poll)
  assert.equal(task.pack.count,10)
@@ -154,7 +154,7 @@ test('reject padded filters before writes and check gradients after writes',asyn
 test('visual gate detects color and opacity changes and fails closed on bad previews',async()=>{
  const html=fs.readFileSync(path.join(__dirname,'../assets/Bridge/Figma/ui.html'),'utf8')
  const ctx={}
- vm.runInNewContext(html.slice(html.indexOf('function difference'),html.indexOf('onmessage=async')),ctx)
+ vm.runInNewContext(html.slice(html.indexOf('function changedPixel'),html.indexOf('onmessage=async')),ctx)
  assert.equal(ctx.difference([1,2,3,0],[255,255,255,0]),0)
  assert.equal(ctx.difference([255,255,255,255],[255,255,255,0]),1)
  for(const [value,status] of [[255,'pass'],[0,'mismatch'],[null,'unavailable']]){
@@ -165,4 +165,73 @@ test('visual gate detects color and opacity changes and fails closed on bad prev
   assert.equal(m.complete,status==='pass')
   assert.ok(!('preview' in m))
  }
+})
+
+function importer(){
+ const ctx={figma:{showUI(){},ui:{}},__html__:''}
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../assets/Bridge/Figma/code.js'),'utf8'),ctx)
+ return ctx
+}
+test('separates padded geometry from a native shadow and preserves alpha',()=>{
+ const ctx=importer()
+ const svg='<svg><defs><filter id="s"><feFlood flood-opacity="0"/>'+
+ '<feColorMatrix in="SourceAlpha" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0"/>'+
+ '<feOffset dx="1" dy="3"/><feGaussianBlur stdDeviation="2"/>'+
+ '<feColorMatrix values="0 0 0 0 0.1 0 0 0 0 0.2 0 0 0 0 0.3 0 0 0 0.4 0"/>'+
+ '<feBlend mode="normal"/><feBlend mode="normal" in="SourceGraphic"/></filter></defs>'+
+ '<path d="M7,5L37,5L37,15L7,15Z" fill="#ff8800" filter="url(#s)"/></svg>'
+ const a={svg,width:30,height:10}
+ assert.throws(()=>ctx.normalizeSvg({...a,width:29}))
+ assert.equal(ctx.normalizeSvg(a),'filter')
+ assert.equal(a.type,'VECTOR')
+ assert.equal(a.paths[0].data,'M0 0L30 0L30 10L0 10Z')
+ assert.equal(a.effects[0].color.a,.4)
+ assert.equal(a.effects[0].radius,4)
+})
+test('remove only matching SVG rotation and reject singular gradients',()=>{
+ const ctx=importer()
+ const svg='<svg><g transform="matrix(0,1,-1,0,3,4)"><path d="M1,2L10,2L10,4Z" fill="#ffffff"/></g></svg>'
+ const a={svg,matrix:[[0,-1,3],[1,0,4]]}
+ assert.equal(ctx.normalizeSvg({...a,matrix:[[1,0,0],[0,1,0]]}),false)
+ assert.equal(ctx.normalizeSvg(a),'rotation')
+ assert.equal(a.matrix[0][1],-1)
+ assert.equal(a.paths[0].data,'M0 0L9 0L9 2Z')
+ assert.throws(()=>ctx.gradientMatrix({transform:[[1,0,0],[0,0,0]]}))
+})
+test('restore nested boolean offsets after bounds reset',()=>{
+ const ctx=importer(),at=(x,y)=>[[1,0,x],[0,1,y]]
+ const src={matrix:at(40,20),children:[{matrix:at(0,0)},{matrix:at(8,3),children:[{matrix:at(0,0)},{matrix:at(2,1)}]}]}
+ const dst={relativeTransform:at(0,0),children:[{relativeTransform:at(0,0)},{relativeTransform:at(0,0),children:[{relativeTransform:at(0,0)},{relativeTransform:at(0,0)}]}]}
+ ctx.restoreBoolean(src.children[1],dst.children[1])
+ dst.children[1].relativeTransform=at(0,0)
+ ctx.restoreBoolean(src,dst)
+ assert.deepEqual(structuredClone(dst.children[1].relativeTransform),at(8,3))
+ assert.deepEqual(structuredClone(dst.children[1].children[1].relativeTransform),at(2,1))
+ assert.deepEqual(dst.relativeTransform,at(40,20))
+})
+test('targeted rebuild selects one root and reports all missing paths before writes',async()=>{
+ const ctx=importer()
+ const n={id:'1:1',children:[{id:'1:2',type:'SVG',svg:'<svg></svg>'},{id:'1:3',type:'VECTOR',paths:[]}],type:'FRAME'}
+ const pack={version:'mg-bridge-1',pages:[{nodes:[n,{id:'1:4'}]}]}
+ assert.equal(ctx.oneBoard(pack,n.id).count,3)
+ assert.throws(()=>ctx.oneBoard(pack,'1:2'))
+ let reply
+ ctx.figma.ui.postMessage=m=>{reply=m}
+ await ctx.figma.ui.onmessage({pack,board:n.id})
+ assert.equal(reply.complete,false)
+ assert.match(reply.log.join(' '),/1:2.*1:3.*未创建页面/)
+ assert.equal(pack.pages[0].nodes.length,2)
+})
+test('small local change pauses even when global difference is tiny',async()=>{
+ const html=fs.readFileSync(path.join(__dirname,'../assets/Bridge/Figma/ui.html'),'utf8')
+ const ctx={}
+ vm.runInNewContext(html.slice(html.indexOf('function changedPixel'),html.indexOf('onmessage=async')),ctx)
+ const a=new Uint8Array(256*256*4),b=a.slice()
+ for(let y=32;y<42;y++)for(let x=64;x<74;x++)b[(256*y+x)*4+3]=255
+ ctx.pixels=x=>x
+ const m={complete:true,audit:{},log:[],preview:b}
+ await ctx.compare(m,{png:a,index:0})
+ assert.ok(m.audit.visual.ratio<.01)
+ assert.equal(m.audit.visual.local.ratio,100/256)
+ assert.equal(m.complete,false)
 })

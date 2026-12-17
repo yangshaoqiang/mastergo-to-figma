@@ -10,10 +10,12 @@ body{font:14px/1.6 system-ui;color:#182f36;margin:24px}button,select,a{display:b
 <input id="files" type="file" accept=".json" multiple>
 <p><label><input type="checkbox" id="layout">尝试恢复自动布局</label><br>
 <label><input type="checkbox" id="link">尝试关联同包内结构一致的实例</label></p>
+<label>单画板修复（可选）<input id="board" placeholder="源顶层 ID，例如 1:2"></label>
+<small>填写后仅从一个包重建该画板到新页，不保留迁移后的人工修改。</small>
 <button id="go">开始导入</button><div id="out"></div>
 <script>
 const $=id=>document.getElementById(id)
-let queue=[],report='',current='',url
+let board='',queue=[],report='',current='',url
 async function next(){
  if(!queue.length){
   $('go').disabled=false
@@ -24,12 +26,14 @@ async function next(){
  $('log').textContent+='\n读取 '+current
  try{
   const pack=JSON.parse(await f.text())
-  parent.postMessage({pluginMessage:{nonce,pack,layout:$('layout').checked,link:$('link').checked}},'*')
+  parent.postMessage({pluginMessage:{nonce,pack,board,layout:$('layout').checked,link:$('link').checked}},'*')
  }catch(e){report+=current+' '+e+'\n';$('log').textContent+=' 读取失败';next()}
 }
 $('go').onclick=()=>{
  queue=Array.from($('files').files)
  if(!queue.length){$('log').textContent='请先选择 .mg.json 文件';return}
+ board=$('board').value.trim()
+ if(board&&queue.length!==1){$('log').textContent='单画板修复仅支持一个包';return}
  if(url)URL.revokeObjectURL(url)
  $('go').disabled=true;report='';$('log').textContent='';$('out').textContent='';next()
 }
@@ -40,7 +44,7 @@ const manual=e=>{
  if(m.done){
   if(!m.complete)queue=[]
   $('out').textContent='';$('log').textContent+='\n'+m.summary
-  report+=current+' '+m.summary+'\n'+m.log.join('\n')+'\n\n';next()
+  report+=current+' '+m.summary+'\n'+JSON.stringify(m.audit)+'\n'+m.log.join('\n')+'\n\n';next()
  }
 }
 const nonce=crypto.getRandomValues(new Uint32Array(4)).join('-')
@@ -51,8 +55,8 @@ function halt(err){
 }
 async function rpc(body){
  const rid=crypto.getRandomValues(new Uint32Array(4)).join("-");body={...body,rid}
- let payload=JSON.stringify({...identity,v:3,quality:1,session,...body})
- if(body.pack&&new Blob([payload]).size>255*1024*1024)payload=JSON.stringify({...identity,v:3,quality:1,session,rid,action:'result',i:body.i,part:body.part,error:'包过大，请降低 limit 或拆分选区'})
+ let payload=JSON.stringify({...identity,v:3,quality:2,session,...body})
+ if(body.pack&&new Blob([payload]).size>255*1024*1024)payload=JSON.stringify({...identity,v:3,quality:2,session,rid,action:'result',i:body.i,part:body.part,error:'包过大，请降低 limit 或拆分选区'})
  for(let attempt=0;;attempt++){
  let response,reply
  const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),90000)
@@ -91,13 +95,31 @@ $('connect').onclick=()=>{
  session=Date.now()+'-'+Math.random()
  parent.postMessage({pluginMessage:{nonce,inspect:true,url:$('target').value.trim()}},'*')
 }
+function changedPixel(a,b,i){
+ const alpha=a[i+3],beta=b[i+3]
+ return Math.abs(alpha-beta)>40||[0,1,2].some(k=>Math.abs(a[i+k]*alpha-b[i+k]*beta)>40*255)
+}
 function difference(a,b){
  let changed=0
  for(let i=0;i<a.length;i+=4){
-  const alpha=a[i+3],beta=b[i+3]
-  if(Math.abs(alpha-beta)>40||[0,1,2].some(k=>Math.abs(a[i+k]*alpha-b[i+k]*beta)>40*255))changed++
+  if(changedPixel(a,b,i))changed++
  }
  return changed*4/a.length
+}
+// Compare overlapping 16 px windows at 256 px, retaining the worst region.
+function localDifference(a,b){
+ if(a.length!==256*256*4||a.length!==b.length)return null
+ const cells=new Uint16Array(32*32)
+ for(let y=0;y<256;y++)for(let x=0;x<256;x++){
+  const i=(y*256+x)*4
+  if(changedPixel(a,b,i))cells[(y>>3)*32+(x>>3)]++
+ }
+ let best={x:0,y:0,ratio:0,size:16,canvas:256}
+ for(let y=0;y<31;y++)for(let x=0;x<31;x++){
+  const k=y*32+x,ratio=(cells[k]+cells[k+1]+cells[k+32]+cells[k+33])/256
+  if(ratio>best.ratio)best={...best,x:x*8,y:y*8,ratio}
+ }
+ return best
 }
 async function pixels(png){
  if(typeof png!=='string'||png.length>5600000||!png.startsWith('iVBORw0KGgo'))throw Error('预览 PNG 无效')
@@ -105,19 +127,21 @@ async function pixels(png){
  img.src='data:image/png;base64,'+png
  await img.decode()
  const canvas=document.createElement('canvas')
- canvas.width=canvas.height=128
+ canvas.width=canvas.height=256
  const ctx=canvas.getContext('2d')
- ctx.drawImage(img,0,0,128,128)
- return ctx.getImageData(0,0,128,128).data
+ ctx.drawImage(img,0,0,256,256)
+ return ctx.getImageData(0,0,256,256).data
 }
 async function compare(m,ref){
  const png=m.preview
  delete m.preview
  if(!m.complete||!ref)return
  try{
-  const ratio=difference(await pixels(ref.png),await pixels(png))
-  m.audit.visual={index:ref.index,ratio,status:ratio>.08?'mismatch':'pass'}
-  if(ratio>.08)throw Error('差异像素占比 '+(100*ratio).toFixed(1)+'%')
+  const a=await pixels(ref.png),b=await pixels(png)
+  const ratio=difference(a,b),local=localDifference(a,b)
+  const mismatch=ratio>.08||(local&&local.ratio>.30)
+  m.audit.visual={index:ref.index,ratio,local,status:mismatch?'mismatch':'pass'}
+  if(mismatch)throw Error('Figma ['+m.audit.sampleNode+'] 整体 '+(100*ratio).toFixed(1)+'% 局部 '+(local?(100*local.ratio).toFixed(1)+'%':'未知'))
  }catch(err){
   m.complete=false
   if(!m.audit.visual)m.audit.visual={status:'unavailable'}

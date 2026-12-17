@@ -32,7 +32,7 @@ if(cmd==='batch'){
   return {k,source:src,target:key[1],nodeId,paths:f.paths||{},limit,all,pages:all?[]:[...new Set(f.pages)].map(page)}
  })
  for(const key of ['source','target'])check(new Set(jobs.map(j=>j[key])).size===jobs.length,'重复来源或目标名，请核对清单')
- fs.mkdirSync(dir);save(job,{version:5,jobs});process.exit()
+ fs.mkdirSync(dir);save(job,{version:6,jobs});process.exit()
 }
 const data=read(job)
 if(cmd==='status'){
@@ -42,7 +42,7 @@ if(cmd==='status'){
  }
  process.exit()
 }
-check(data.version===5,'旧任务请用原版本核实进度')
+check(data.version===6,'旧任务请用原版本核实进度')
 if(cmd==='resolve'){
  const j=data.jobs[Number(ids[0]||0)],p=j?.pages[Number(source)]
  check(p&&['importing','review','failed'].includes(p.state)&&['done','retry','empty'].includes(target),'请核实异常页和文件序号')
@@ -60,7 +60,7 @@ check(cmd==='serve','未知操作')
 const keys={mg:crypto.randomBytes(16).toString('hex'),fg:crypto.randomBytes(16).toString('hex')}
 const sessions={},receipts=new Map()
 function next(role,b){
- check(b.v===3&&b.quality===1,'请更新两端插件至 0.2 或更高版本')
+ check(b.v===3&&b.quality===2,'请更新两端插件至 0.3')
  const mg=role==='mg',j=data.jobs.find(x=>b.doc===(mg?x.source:x.target))
  check(j,'文件不在清单')
  if(!mg)check(j.target===b.fileKey&&b.nodeId===j.nodeId,'目标文件或节点不匹配')

@@ -10,7 +10,7 @@ const plugins=['MasterGo','Figma'].map(app=>{
  const code=read(m.main),ui=read(m.ui)
  new vm.Script(code)
  const script=ui.match(/<script>([\s\S]+?)<\/script>/)
- if(!script||!ui.includes('id="connect"')||!ui.includes('v:3,'))throw Error(app+' 配对界面版本异常')
+ if(!script||!ui.includes('id="connect"')||!ui.includes('v:3,quality:2,'))throw Error(app+' 配对界面版本异常')
  new vm.Script(script[1])
  const digest=createHash('sha256').update(raw).update(code).update(ui).digest('hex').slice(0,12)
  return {app,name:m.name,manifest,digest,registration:'unchecked'}

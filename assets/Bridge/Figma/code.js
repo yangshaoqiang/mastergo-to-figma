@@ -8,10 +8,15 @@ async function font(f){
 }
 function gradientMatrix(x){
  const h=x.gradientHandlePositions
- if(x.type!=='GRADIENT_LINEAR'||!h||h.length<2)return x.transform
+ if(x.type!=='GRADIENT_LINEAR'||!h||h.length<2){
+  const m=x.gradientTransform||x.transform
+  if(!Array.isArray(m)||m.length!==2||!m.every(r=>Array.isArray(r)&&r.length===3&&r.every(Number.isFinite))||
+     Math.abs(m[0][0]*m[1][1]-m[0][1]*m[1][0])<1e-12)throw Error('无效渐变矩阵')
+  return m
+ }
  const {x:u,y:v}=h[0],dx=h[1].x-u,dy=h[1].y-v
  const length2=dx*dx+dy*dy
- if(!(length2>1e-12))throw Error('渐变端点重合')
+ if(!Number.isFinite(length2)||!(length2>1e-12))throw Error('渐变端点重合')
  return [[dx/length2,dy/length2,-(dx*u+dy*v)/length2],
          [-dy/length2,dx/length2,.5+(dy*u-dx*v)/length2]]
 }
@@ -20,6 +25,78 @@ function matches(expected,actual){
  if(Array.isArray(expected))return Array.isArray(actual)&&actual.length===expected.length&&expected.every((v,i)=>matches(v,actual[i]))
  if(expected&&typeof expected==='object')return !!actual&&Object.keys(expected).every(k=>matches(expected[k],actual[k]))
  return actual===expected
+}
+// Only normalize a single solid path with a known MasterGo export structure.
+function normalizeSvg(a){
+ const svg=a.svg,filtered=/<filter\b/i.test(svg)
+ const rotation=/<g\s+transform="matrix\(([^)]+)\)">/.exec(svg)
+ const fail=()=>{throw Error('SVG 滤镜或旋转边界不明确，请重导原生路径')}
+ if(!filtered&&!rotation)return false
+ if(!filtered){
+  const v=rotation[1].split(/[ ,]+/).map(Number),m=a.matrix
+  if(!m||v.length!==6||!matches([m[0][0],m[1][0],m[0][1],m[1][1]],v.slice(0,4))||
+     !matches(1,v[0]*v[3]-v[1]*v[2])||!matches(1,v[0]**2+v[1]**2)||
+     !matches(v[0],v[3])||!matches(v[1],-v[2])||matches(v[0],1))return false
+ }
+ const path=/<path\s+([^>]+)\/>/.exec(svg)
+ const attr=(s,key)=>{
+  const found=new RegExp('\\s'+key+'="([^"]+)"').exec(' '+s)
+  return found?found[1]:undefined
+ }
+ const tags=(svg.match(/<[a-zA-Z][\w:-]*/g)||[]).join(' ')
+ const shadow=tags==='<svg <defs <filter <feFlood <feColorMatrix <feOffset <feGaussianBlur <feColorMatrix <feBlend <feBlend <path'
+ const blur=tags==='<svg <defs <filter <feFlood <feBlend <feGaussianBlur <path'
+ if(!path||(filtered?!shadow&&!blur:tags!=='<svg <g <path')||
+    /\s(?:style|stroke[\w-]*|opacity|mask|clip-path|class)=/.test(svg)||
+    (svg.match(/\stransform=/g)||[]).length!==(filtered?0:1))fail()
+ const hex=attr(path[1],'fill'),alpha=Number(attr(path[1],'fill-opacity')||1)
+ const d=attr(path[1],'d')||''
+ if(!/^#[\da-f]{6}$/i.test(hex)||!(alpha>=0&&alpha<=1)||!/^M[MLQCZ0-9.,\s-]+$/.test(d))fail()
+ const number=/-?(?:\d*\.)?\d+/g
+ const coords=(d.match(number)||[]).map(Number)
+ if(coords.length<4||coords.length%2||coords.length>20000)fail()
+ const origin=[0,1].map(k=>{
+  const values=coords.filter((_,i)=>i%2===k),low=Math.min(...values)
+  if(filtered&&!matches(Math.max(...values)-low,k?a.height:a.width))fail()
+  return low
+ })
+ let index=0
+ const data=d.replace(number,v=>String(Math.round((Number(v)-origin[index++%2])*1e6)/1e6)).replace(/,/g,' ')
+ const effects=[]
+ if(filtered){
+  const id=attr(svg.match(/<filter [^>]+>/)[0],'id')
+  if(!svg.includes('in="SourceGraphic"')||(shadow&&!svg.includes('in="SourceAlpha"')))fail()
+  if(!id||attr(path[1],'filter')!=='url(#'+id+')'||!svg.includes('flood-opacity="0"')||
+     (svg.match(/mode="normal"/g)||[]).length!==(shadow?2:1))fail()
+  const radius=2*Number(attr(svg,'stdDeviation'))
+  if(!Number.isFinite(radius)||radius<0)fail()
+  if(blur)effects.push({type:'LAYER_BLUR',radius})
+  else{
+   const [mask,color]=svg.match(/<feColorMatrix [^>]+>/g).map(tag=>(attr(tag,'values')||'').trim().split(/\s+/).map(Number))
+   const x=Number(attr(svg,'dx')),y=Number(attr(svg,'dy'))
+   if(!Number.isFinite(x+y)||mask.length!==20||mask.some((v,i)=>i===18?v!==127:v!==0)||
+      color.length!==20||color.some((v,i)=>[4,9,14,18].includes(i)?!(v>=0&&v<=1):v!==0))fail()
+   effects.push({type:'DROP_SHADOW',radius,offset:{x,y},color:{r:color[4],g:color[9],b:color[14],a:color[18]}})
+  }
+ }
+ const [r,g,b]=hex.slice(1).match(/../g).map(v=>parseInt(v,16)/255)
+ Object.assign(a,{type:'VECTOR',paths:[{data:data.endsWith('Z')?data:data+'Z',windingRule:attr(path[1],'fill-rule')==='evenodd'?'EVENODD':'NONZERO'}],
+  fills:[{type:'SOLID',color:{r,g,b,a:alpha}}],strokes:[],effects})
+ delete a.svg
+ return filtered?'filter':'rotation'
+}
+function restoreBoolean(a,n){
+ // Child creation can move the boolean's local origin. Keep the first operand
+ // as a moving anchor, then position the completed operation in its parent.
+ const kids=a.children||[]
+ if(kids.length&&kids.every(c=>c.matrix)){
+  for(let i=1;i<kids.length;i++){
+   const first=n.children[0].relativeTransform
+   const wanted=kids[i].matrix.map((row,k)=>[row[0],row[1],first[k][2]+row[2]-kids[0].matrix[k][2]])
+   if(!matches(wanted,n.children[i].relativeTransform))n.children[i].relativeTransform=wanted
+  }
+ }
+ if(a.matrix&&!matches(a.matrix,n.relativeTransform))n.relativeTransform=a.matrix
 }
 let binding
 async function identify(url){
@@ -33,6 +110,16 @@ async function identify(url){
  if((!nodeId||nodeId==='0:0'||!(await figma.getNodeByIdAsync(nodeId))))throw Error('需要当前文件内已有画板或页面的链接')
  return {fileKey:match[1],nodeId,verifiedKey:!!key}
 }
+function oneBoard(pack,id){
+ const found=[]
+ for(const page of pack.pages)for(const n of page.nodes)if(n.id===id)found.push({page,n})
+ if(found.length!==1)throw Error('源顶层 ID 未唯一匹配')
+ const {page,n}=found[0]
+ let count=0
+ const visit=a=>{count++;for(const child of a.children||[])visit(child)}
+ visit(n)
+ return {...pack,count,pages:[{name:page.name+' · 修复副本 '+id,nodes:[n]}]}
+}
 let busy=false
 figma.ui.onmessage=async m=>{
  const send=data=>figma.ui.postMessage(Object.assign({},data,{nonce:m.nonce}))
@@ -43,15 +130,19 @@ figma.ui.onmessage=async m=>{
   return
  }
  if(m.expected&&(!binding||binding.fileKey!==m.expected)){send({done:true,summary:'文件变化',log:['停止写入']});return}
- if(!m.expected&&(m.destination||m.part||m.repair))return
+ if(!m.expected&&(m.destination||m.part))return
  if(busy)return
  busy=true
  let preview
- const audit={properties:0,checked:0,text:0,svg:0,images:0},batches=[],log=[],images=new Map(),masters=new Map(),pending=[]
+ const audit={rotation:0,filter:0,properties:0,checked:0,text:0,svg:0,images:0},batches=[],log=[],images=new Map(),masters=new Map(),pending=[]
  let count=0,created=0,complete=false,destination,lastPage,roots=0
  try{
- const p=m.pack
+ let p=m.pack
  if(!p||p.version!=='mg-bridge-1'||!Array.isArray(p.pages))throw Error('不支持的迁移包')
+ if(m.board){
+  if(m.expected||m.destination||m.part)throw Error('仅手动模式支持单画板修复')
+  p=oneBoard(p,m.board)
+ }
  let expected=0
  function effect(e){
   const base={type:e.type,radius:e.radius,visible:e.isVisible!==false}
@@ -61,18 +152,27 @@ figma.ui.onmessage=async m=>{
   }
   return base
  }
- function preflight(a){
+ function checkLayer(a){
   expected++
   if(!['FRAME','GROUP','SECTION','COMPONENT','COMPONENT_SET','INSTANCE','RECTANGLE','ELLIPSE','TEXT','VECTOR','SVG','INTELLIGENT_CONTAINER','SLICE','BOOLEAN_OPERATION'].includes(a.type))throw Error(a.name+' 不支持 '+a.type)
   if(a.type==='TEXT'&&typeof a.characters!=='string')throw Error('缺文字内容')
   if(a.type==='SVG'&&(!/<svg[\s>]/i.test(a.svg)||/<(?:[\w-]+:)?(?:image|feImage|foreignObject|text)\b|data:image/i.test(a.svg)))throw Error('不支持的 SVG '+a.name)
-  if(a.type==='SVG'&&/<filter\b/i.test(a.svg)){
-   // A filter may expand the SVG viewport asymmetrically. Resizing it shrinks the artwork.
-   throw Error(a.name+' ['+a.id+'] SVG 滤镜边界不可靠，请从源文件重导原生路径')
+  if(a.type==='SVG'){
+   try{
+    const kind=normalizeSvg(a)
+    if(kind)audit[kind]++
+    else if(!/<(?:rect|circle|polygon|ellipse|line|polyline)\b|<path\b[^>]*\sd=["']\s*[Mm][^"']*\d/i.test(a.svg))throw Error('空 SVG 路径')
+   }catch(e){throw Error(a.name+' ['+a.id+'] '+e)}
   }
+  if(a.type==='VECTOR'&&(a.emptyNetwork||!a.paths||!a.paths.length||a.paths.some(p=>!p.data||!p.data.trim())))throw Error(a.name+' ['+a.id+'] 空矢量路径')
+ }
+ let invalid=0
+ function preflight(a){
+  try{checkLayer(a)}catch(e){invalid++;log.push(String(e))}
   for(const c of a.children||[])preflight(c)
  }
  for(const page of p.pages)for(const a of page.nodes)preflight(a)
+ if(invalid)throw Error('预检未通过 '+invalid+' 层，未创建页面')
  if(!expected||expected!==p.count)throw Error('包为空或图层数异常')
  if(m.part>0&&!m.destination)throw Error('缺少续写目标')
  for(const s of p.issues||[])log.push(s)
@@ -92,12 +192,13 @@ figma.ui.onmessage=async m=>{
  }
  async function build(a,parent){
   const warn=s=>log.push(a.name+' ['+a.id+'] '+s)
-  const attempt=fn=>{try{fn()}catch(e){throw Error(a.name+' ['+a.id+'] '+e)}}
+  let target
+  const attempt=fn=>{try{fn()}catch(e){throw Error(a.name+' ['+a.id+'] Figma ['+(target||'未创建')+'] '+e)}}
 
   const t=a.type
   if(t==='SVG'){
    const n=figma.createNodeFromSvg(a.svg)
-   parent.appendChild(n);n.name=a.name;if(a.isMask)n.isMask=true
+   target=n.id;parent.appendChild(n);n.name=a.name;if(a.isMask)n.isMask=true
    if(++count%100===0)send({status:'已创建 '+count+' 层'})
    attempt(()=>n.resize(Math.max(.01,a.width),Math.max(.01,a.height)))
    if(a.matrix)attempt(()=>{n.relativeTransform=a.matrix})
@@ -106,7 +207,7 @@ figma.ui.onmessage=async m=>{
    return
   }
   const n=t==='VECTOR'?figma.createVector():t==='TEXT'?figma.createText():t==='COMPONENT'?figma.createComponent():t==='ELLIPSE'?figma.createEllipse():t==='SLICE'?figma.createSlice():t==='BOOLEAN_OPERATION'?figma.createBooleanOperation():t==='RECTANGLE'?figma.createRectangle():figma.createFrame()
-  parent.appendChild(n)
+  target=n.id;parent.appendChild(n)
   n.name=a.name;if(a.isMask)n.isMask=true
   if(++count%100===0)send({status:'已创建 '+count+' 层'})
   if(t==='SLICE'){n.visible=a.visible!==false;n.resize(a.width,a.height);n.relativeTransform=a.matrix;n.locked=false;return}
@@ -136,11 +237,12 @@ figma.ui.onmessage=async m=>{
    if(!a.runs||!a.runs.length)warn('缺少文字样式')
    attempt(()=>{n.textAlignHorizontal=a.textAlignHorizontal;n.textAlignVertical=a.textAlignVertical})
   }
-  attempt(()=>n.resize(Math.max(.01,a.width),Math.max(.01,a.height)))
+  if(t!=='BOOLEAN_OPERATION')attempt(()=>n.resize(Math.max(.01,a.width),Math.max(.01,a.height)))
   if(a.matrix)attempt(()=>{n.relativeTransform=a.matrix})
   for(const c of a.children||[]){
    await build(c,n)
   }
+  if(t==='BOOLEAN_OPERATION')attempt(()=>restoreBoolean(a,n))
   if(['HORIZONTAL','VERTICAL'].includes(a.flexMode)){
    warn(m.layout?'已尝试自动布局，检查换行和尺寸':'已固定位置，原有自动布局')
    if(m.layout)attempt(()=>{
@@ -187,11 +289,16 @@ figma.ui.onmessage=async m=>{
   }catch(e){if(copy&&!copy.removed)copy.remove();log.push(a.name+' 关联失败 '+e)}
  }
  function verify(a,n){
-  const fail=reason=>{throw Error(a.name+' ['+a.id+'] '+reason)}
+  const fail=reason=>{throw Error(a.name+' ['+a.id+'] Figma ['+(n&&n.id||'未创建')+'] '+reason)}
   if(!n||n.name!==a.name)fail('缺失或顺序变化')
   for(const k of ['width','height']){
    if(!Number.isFinite(n[k])||Math.abs(n[k]-a[k])>.5)fail(k+' 尺寸变化')
   }
+  if(a.type==='BOOLEAN_OPERATION'&&n.type==='BOOLEAN_OPERATION'&&
+     (a.children||[]).length===n.children.length&&a.children&&a.children.some((c,i)=>c.matrix&&!matches(c.matrix,n.children[i].relativeTransform))){
+   try{restoreBoolean(a,n)}catch(e){fail('布尔运算位置修复失败 '+e)}
+  }
+  if(a.type==='BOOLEAN_OPERATION'&&a.booleanOperation!==n.booleanOperation)fail('布尔运算变化')
   if(a.matrix&&!matches(a.matrix,n.relativeTransform))fail('位置或变换变化')
   if(a.visible!=null&&a.visible!==n.visible)fail('可见性变化')
   if(!!a.isMask!==!!n.isMask)fail('蒙版变化')
@@ -240,6 +347,7 @@ figma.ui.onmessage=async m=>{
   if(m.expected){
    const ref=batch.page.preview
    if(ref){
+    audit.sampleNode=actual[ref.index].id
     const bytes=await actual[ref.index].exportAsync({format:'PNG',useAbsoluteBounds:true,constraint:{type:'SCALE',value:ref.scale}})
     if(!bytes.length||bytes.length>4194304)throw Error('目标预览缺失或过大')
     preview=figma.base64Encode(bytes)
