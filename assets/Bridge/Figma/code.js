@@ -6,6 +6,21 @@ async function font(f){
  if(!fonts.has(key))fonts.set(key,figma.loadFontAsync(f).then(()=>true,()=>false))
  return fonts.get(key)
 }
+function gradientMatrix(x){
+ const h=x.gradientHandlePositions
+ if(x.type!=='GRADIENT_LINEAR'||!h||h.length<2)return x.transform
+ const {x:u,y:v}=h[0],dx=h[1].x-u,dy=h[1].y-v
+ const length2=dx*dx+dy*dy
+ if(!(length2>1e-12))throw Error('渐变端点重合')
+ return [[dx/length2,dy/length2,-(dx*u+dy*v)/length2],
+         [-dy/length2,dx/length2,.5+(dy*u-dx*v)/length2]]
+}
+function matches(expected,actual){
+ if(typeof expected==='number')return Number.isFinite(actual)&&Math.abs(expected-actual)<.001
+ if(Array.isArray(expected))return Array.isArray(actual)&&actual.length===expected.length&&expected.every((v,i)=>matches(v,actual[i]))
+ if(expected&&typeof expected==='object')return !!actual&&Object.keys(expected).every(k=>matches(expected[k],actual[k]))
+ return actual===expected
+}
 let binding
 async function identify(url){
  const match=/^https:\/\/(?:www\.)?figma\.com\/(?:design|file)\/([a-zA-Z0-9]+)(?:[/?#]|$)/.exec(url)
@@ -31,17 +46,30 @@ figma.ui.onmessage=async m=>{
  if(!m.expected&&(m.destination||m.part||m.repair))return
  if(busy)return
  busy=true
- const audit={checked:0,text:0,svg:0,images:0},batches=[],log=[],images=new Map(),masters=new Map(),pending=[]
+ let preview
+ const audit={properties:0,checked:0,text:0,svg:0,images:0},batches=[],log=[],images=new Map(),masters=new Map(),pending=[]
  let count=0,created=0,complete=false,destination,lastPage,roots=0
  try{
  const p=m.pack
  if(!p||p.version!=='mg-bridge-1'||!Array.isArray(p.pages))throw Error('不支持的迁移包')
  let expected=0
+ function effect(e){
+  const base={type:e.type,radius:e.radius,visible:e.isVisible!==false}
+  if(/SHADOW/.test(e.type)){
+   const {r,g,b,a}=e.color
+   Object.assign(base,{color:{r,g,b,a:a==null?1:a},offset:{x:e.offset.x,y:e.offset.y},spread:e.spread||0,blendMode:e.blendMode==='PASS_THROUGH'?'NORMAL':e.blendMode||'NORMAL'})
+  }
+  return base
+ }
  function preflight(a){
   expected++
   if(!['FRAME','GROUP','SECTION','COMPONENT','COMPONENT_SET','INSTANCE','RECTANGLE','ELLIPSE','TEXT','VECTOR','SVG','INTELLIGENT_CONTAINER','SLICE','BOOLEAN_OPERATION'].includes(a.type))throw Error(a.name+' 不支持 '+a.type)
   if(a.type==='TEXT'&&typeof a.characters!=='string')throw Error('缺文字内容')
   if(a.type==='SVG'&&(!/<svg[\s>]/i.test(a.svg)||/<(?:[\w-]+:)?(?:image|feImage|foreignObject|text)\b|data:image/i.test(a.svg)))throw Error('不支持的 SVG '+a.name)
+  if(a.type==='SVG'&&/<filter\b/i.test(a.svg)){
+   // A filter may expand the SVG viewport asymmetrically. Resizing it shrinks the artwork.
+   throw Error(a.name+' ['+a.id+'] SVG 滤镜边界不可靠，请从源文件重导原生路径')
+  }
   for(const c of a.children||[])preflight(c)
  }
  for(const page of p.pages)for(const a of page.nodes)preflight(a)
@@ -60,11 +88,11 @@ figma.ui.onmessage=async m=>{
    const c=x.color
    return {visible:base.visible,type:'SOLID',color:{r:c.r,g:c.g,b:c.b},opacity:c.a==null?1:c.a}
   }
-  return Object.assign(base,{type:x.type,gradientStops:x.gradientStops.map(s=>({position:s.position,color:s.color})),gradientTransform:x.transform})
+  return Object.assign(base,{type:x.type,gradientStops:x.gradientStops.map(s=>({position:s.position,color:{r:s.color.r,g:s.color.g,b:s.color.b,a:s.color.a==null?1:s.color.a}})),gradientTransform:gradientMatrix(x)})
  }
  async function build(a,parent){
   const warn=s=>log.push(a.name+' ['+a.id+'] '+s)
-  const attempt=fn=>{try{fn()}catch(e){warn(String(e))}}
+  const attempt=fn=>{try{fn()}catch(e){throw Error(a.name+' ['+a.id+'] '+e)}}
 
   const t=a.type
   if(t==='SVG'){
@@ -81,7 +109,7 @@ figma.ui.onmessage=async m=>{
   parent.appendChild(n)
   n.name=a.name;if(a.isMask)n.isMask=true
   if(++count%100===0)send({status:'已创建 '+count+' 层'})
-  if(t==='SLICE'){n.resize(a.width,a.height);n.relativeTransform=a.matrix;n.locked=false;return}
+  if(t==='SLICE'){n.visible=a.visible!==false;n.resize(a.width,a.height);n.relativeTransform=a.matrix;n.locked=false;return}
   if(t==='VECTOR'&&!a.emptyNetwork)n.vectorPaths=a.paths
   if(t==='BOOLEAN_OPERATION')n.booleanOperation=a.booleanOperation
   if(t==='COMPONENT')masters.set(a.id,{n,a})
@@ -91,11 +119,7 @@ figma.ui.onmessage=async m=>{
   attempt(()=>{n.fills=(a.fills||[]).map(paint)})
   attempt(()=>{n.strokes=(a.strokes||[]).map(paint)})
   for(const k of ['strokeWeight','strokeAlign','cornerRadius','opacity','visible'])if(a[k]!=null&&k in n)attempt(()=>{n[k]=a[k]})
-  if(a.effects)attempt(()=>{n.effects=a.effects.map(e=>{
-   const base={type:e.type,radius:e.radius,visible:e.isVisible!==false}
-   if(/SHADOW/.test(e.type))Object.assign(base,{color:e.color,offset:e.offset,spread:e.spread||0,blendMode:e.blendMode==='PASS_THROUGH'?'NORMAL':e.blendMode||'NORMAL'})
-   return base
-  })})
+  if(a.effects)attempt(()=>{n.effects=a.effects.map(effect)})
   if(t==='TEXT'){
    n.fontName=fallback;n.characters=a.characters||'';n.textAutoResize='NONE'
    for(const r of a.runs||[]){
@@ -115,7 +139,7 @@ figma.ui.onmessage=async m=>{
   attempt(()=>n.resize(Math.max(.01,a.width),Math.max(.01,a.height)))
   if(a.matrix)attempt(()=>{n.relativeTransform=a.matrix})
   for(const c of a.children||[]){
-   try{await build(c,n)}catch(e){warn('子层 '+c.name+' '+e)}
+   await build(c,n)
   }
   if(['HORIZONTAL','VERTICAL'].includes(a.flexMode)){
    warn(m.layout?'已尝试自动布局，检查换行和尺寸':'已固定位置，原有自动布局')
@@ -141,7 +165,7 @@ figma.ui.onmessage=async m=>{
   batches.push({dest,page,start:dest.children.length})
   await figma.setCurrentPageAsync(dest)
   for(const a of page.nodes){
-   try{await build(a,dest)}catch(e){log.push(a.name+' '+e)}
+   await build(a,dest)
   }
  }
  function signature(a){
@@ -165,6 +189,13 @@ figma.ui.onmessage=async m=>{
  function verify(a,n){
   const fail=reason=>{throw Error(a.name+' ['+a.id+'] '+reason)}
   if(!n||n.name!==a.name)fail('缺失或顺序变化')
+  for(const k of ['width','height']){
+   if(!Number.isFinite(n[k])||Math.abs(n[k]-a[k])>.5)fail(k+' 尺寸变化')
+  }
+  if(a.matrix&&!matches(a.matrix,n.relativeTransform))fail('位置或变换变化')
+  if(a.visible!=null&&a.visible!==n.visible)fail('可见性变化')
+  if(!!a.isMask!==!!n.isMask)fail('蒙版变化')
+  if(a.opacity!=null&&a.type!=='SLICE'&&!matches(a.opacity,n.opacity))fail('透明度变化')
   if(a.type==='SVG'){
    const leaves=n.findAll()
    if(!leaves.some(x=>['VECTOR','RECTANGLE','ELLIPSE','LINE','POLYGON','STAR'].includes(x.type))||
@@ -184,12 +215,21 @@ figma.ui.onmessage=async m=>{
      audit.images++
     }
    }
-   for(const k of ['fills','strokes'])verifyImages(a[k],n[k])
+   for(const k of ['fills','strokes']){
+    verifyImages(a[k],n[k])
+    if(type==='SLICE'||(type==='TEXT'&&k==='fills'&&a.runs&&a.runs.some(r=>r.fills&&r.fills.length)))continue
+    if(!matches((a[k]||[]).map(paint),n[k]))fail(k+' 填色或描边变化')
+   }
+   if(type==='TEXT')for(const r of a.runs||[]){
+    if(r.fills&&r.fills.length&&!matches(r.fills.map(paint),n.getRangeFills(r.start,r.end)))fail('文字填色变化')
+   }
+   if(a.effects&&a.effects.length&&!matches(a.effects.map(effect),n.effects))fail('效果变化')
    for(const r of a.runs||[])if((r.fills||[]).some(x=>x.type==='IMAGE'))verifyImages(r.fills,n.getRangeFills(r.start,r.end))
    const kids=a.children||[],actual=n.children||[]
    if(kids.length!==actual.length)fail('子层数量变化')
    kids.forEach((c,i)=>verify(c,actual[i]))
   }
+  audit.properties++
   audit.checked++
  }
  for(const batch of batches){
@@ -197,8 +237,17 @@ figma.ui.onmessage=async m=>{
   roots+=actual.length
   if(actual.length!==batch.page.nodes.length)throw Error('顶层数量变化')
   batch.page.nodes.forEach((a,i)=>verify(a,actual[i]))
+  if(m.expected){
+   const ref=batch.page.preview
+   if(ref){
+    const bytes=await actual[ref.index].exportAsync({format:'PNG',useAbsoluteBounds:true,constraint:{type:'SCALE',value:ref.scale}})
+    if(!bytes.length||bytes.length>4194304)throw Error('目标预览缺失或过大')
+    preview=figma.base64Encode(bytes)
+   }else if(batch.page.nodes.some(a=>a.visible!==false&&a.width>0&&a.height>0&&a.type!=='SLICE'))throw Error('缺少源预览，请重新导出')
+   else audit.visual={status:'no-visible-root'}
+  }
  }
  complete=audit.checked===expected&&count===expected
  }catch(e){log.push('中断 '+e)}
- finally{busy=false;send({done:true,complete,destination,roots,count,audit,summary:(complete?'检查通过 ':'需复核 ')+created+' 页 · '+count+' 层 · '+log.length+' 条提示',log})}
+ finally{busy=false;send({done:true,preview,complete,destination,roots,count,audit,summary:(complete?'结构及属性检查通过 ':'需复核 ')+created+' 页 · '+count+' 层 · '+log.length+' 条提示',log})}
 }

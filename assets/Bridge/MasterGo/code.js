@@ -100,7 +100,7 @@ mg.ui.onmessage=async event=>{
      if(!/<svg[\s>]/i.test(svg))throw Error('无 SVG 内容')
      if(/<(?:[\w-]+:)?(?:image|feImage|foreignObject|text)\b|data:image/i.test(svg))throw Error('SVG 内含图片或文字')
      if(n.type==='CONNECTOR')warn('连线可编辑，端点未绑定')
-     if(/<filter\b/i.test(svg))warn('SVG 滤镜需复核')
+     if(/<filter\b/i.test(svg))throw Error('SVG 滤镜边界不可靠，请在源副本提供原生矢量路径')
      if(!/<(?:path|rect|circle|polygon|ellipse|line|polyline)\b/i.test(svg))throw Error('未导出路径 '+n.type+' '+JSON.stringify(n.penNetwork||{}).slice(0,500))
      a.type='SVG';a.svg=svg;a.opacity=1;delete a.children
      return a
@@ -116,6 +116,19 @@ mg.ui.onmessage=async event=>{
   const page={name:p.name,id:p.id,nodes:[]}
   if(m.limit)page.order=nodes.map(n=>n.id)
   for(const n of (m.limit?nodes.slice(m.offset,m.offset+m.limit):nodes))page.nodes.push(await read(n,true))
+  if(m.limit&&page.nodes.length){
+   // One bounded preview per batch. It never becomes a design layer.
+   const roots=nodes.slice(m.offset,m.offset+m.limit)
+   const candidates=roots.filter(n=>n.isVisible!==false&&n.width>0&&n.height>0&&n.type!=='SLICE')
+   const frames=candidates.filter(n=>n.type==='FRAME')
+   const sample=(frames.length?frames:candidates).sort((a,b)=>b.width*b.height-a.width*a.height)[0]
+   if(sample){
+    const scale=Math.min(1,512/Math.max(sample.width,sample.height))
+    const bytes=await sample.exportAsync({format:'PNG',useAbsoluteBounds:true,constraint:{type:'SCALE',value:scale}})
+    if(!bytes.length||bytes.length>4194304)throw Error('源预览缺失或过大')
+    page.preview={index:roots.indexOf(sample),scale,png:encode(bytes)}
+   }
+  }
   if(!nodes.length)pack.issues.push(p.name+' 为空，请确认页面已加载')
   pack.pages.push(page)
  }

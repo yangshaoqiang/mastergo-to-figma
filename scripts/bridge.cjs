@@ -32,7 +32,7 @@ if(cmd==='batch'){
   return {k,source:src,target:key[1],nodeId,paths:f.paths||{},limit,all,pages:all?[]:[...new Set(f.pages)].map(page)}
  })
  for(const key of ['source','target'])check(new Set(jobs.map(j=>j[key])).size===jobs.length,'重复来源或目标名，请核对清单')
- fs.mkdirSync(dir);save(job,{version:4,jobs});process.exit()
+ fs.mkdirSync(dir);save(job,{version:5,jobs});process.exit()
 }
 const data=read(job)
 if(cmd==='status'){
@@ -42,7 +42,7 @@ if(cmd==='status'){
  }
  process.exit()
 }
-check(data.version===4,'旧任务请用原版本核实进度')
+check(data.version===5,'旧任务请用原版本核实进度')
 if(cmd==='resolve'){
  const j=data.jobs[Number(ids[0]||0)],p=j?.pages[Number(source)]
  check(p&&['importing','review','failed'].includes(p.state)&&['done','retry','empty'].includes(target),'请核实异常页和文件序号')
@@ -60,7 +60,7 @@ check(cmd==='serve','未知操作')
 const keys={mg:crypto.randomBytes(16).toString('hex'),fg:crypto.randomBytes(16).toString('hex')}
 const sessions={},receipts=new Map()
 function next(role,b){
- check(b.v===3,'请使用 V3 插件')
+ check(b.v===3&&b.quality===1,'请更新两端插件至 0.2 或更高版本')
  const mg=role==='mg',j=data.jobs.find(x=>b.doc===(mg?x.source:x.target))
  check(j,'文件不在清单')
  if(!mg)check(j.target===b.fileKey&&b.nodeId===j.nodeId,'目标文件或节点不匹配')
@@ -73,6 +73,7 @@ function next(role,b){
    check(b.ids?.length&&b.ids.every(s=>typeof s==='string'&&s.length),'无法枚举源页面')
    j.pages=[...new Set(b.ids)].map(page);save(job,data)
   }
+  if(!mg&&j.pages.some(p=>p.state==='review'))return {paused:true}
   const busy=mg?'exporting':'importing'
   if(j.pages.some(p=>p.state===busy))return {wait:busy}
   let i=j.pages.findIndex(p=>mg?p.state==='pending':p.state==='ready')
@@ -96,13 +97,17 @@ function next(role,b){
    check(!b.error,b.error)
    const a=b.pack,q=a?.pages?.[0]
    check(a?.version==='mg-bridge-1'&&a.pages.length===1&&q.id===p.id&&Array.isArray(q.nodes)&&Array.isArray(q.order),'源页不匹配')
+   if(q.nodes.some(n=>n.visible!==false&&n.width>0&&n.height>0&&n.type!=='SLICE')){
+    const ref=q.preview
+    check(ref&&Number.isSafeInteger(ref.index)&&q.nodes[ref.index]&&ref.scale>0&&ref.scale<=1&&typeof ref.png==='string'&&ref.png.startsWith('iVBORw0KGgo'),'缺少源预览，请检查插件版本及导出权限')
+   }
    if(!p.order){p.order=q.order;p.total=q.order.length;p.name=q.name}
    check(p.total,'空页或尚未加载')
    check(JSON.stringify(p.order)===JSON.stringify(q.order)&&q.nodes.length===Math.min(p.limit||j.limit,p.total-p.offset)&&q.nodes.every((x,k)=>x.id===p.order[p.offset+k]),'顶层列表变化，请重新导出')
    delete q.order
    if(j.paths[p.id])q.name=j.paths[p.id]+' / '+p.name
    save(name(i,b.part)+'.mg.json',a)
-   p.parts.push({roots:q.nodes.length,count:a.count})
+   p.parts.push({roots:q.nodes.length,count:a.count,visual:q.preview?'pass':'no-visible-root'})
    p.offset+=q.nodes.length;p.state=p.offset===p.total?'ready':'pending'
    if(p.state==='ready')delete p.order
   }catch(e){p.state='failed';p.error=String(e)
@@ -112,10 +117,11 @@ function next(role,b){
   const {destination,log,summary,audit,complete,roots,count}=b
   save('report-'+name(i,p.cursor)+'.json',{destination,log,summary,audit,complete,roots,count})
   const part=p.parts[p.cursor]
-  const good=complete===true&&Number.isSafeInteger(part.count)&&part.count>0&&audit?.checked===part.count&&count===part.count&&roots===part.roots&&destination&&(!p.cursor||destination===p.destination)
+  const good=complete===true&&audit?.properties===part.count&&audit?.visual?.status===part.visual&&!!part.visual&&Number.isSafeInteger(part.count)&&part.count>0&&audit?.checked===part.count&&count===part.count&&roots===part.roots&&destination&&(!p.cursor||destination===p.destination)
   if(!p.cursor&&destination)p.destination=destination
   if(!destination&&count===0&&roots===0&&log.includes('中断 Error: network: fallback font unavailable')&&(p.retries||0)<2){p.retries=(p.retries||0)+1;p.state='ready';save(job,data);return {ok:true}}
   p.issues=(p.issues||0)+log.length
+  if(!good)p.error='写入已暂停，请核对当前批次报告及目标页'
   p.state=good?(++p.cursor===p.parts.length?'done':'ready'):'review'
  }
  save(job,data);console.log(j.k,i,p.id,p.state);return {ok:true}

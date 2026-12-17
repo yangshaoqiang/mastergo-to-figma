@@ -38,6 +38,7 @@ const manual=e=>{
  if(!m)return
  if(m.status)$('out').textContent=m.status
  if(m.done){
+  if(!m.complete)queue=[]
   $('out').textContent='';$('log').textContent+='\n'+m.summary
   report+=current+' '+m.summary+'\n'+m.log.join('\n')+'\n\n';next()
  }
@@ -50,8 +51,8 @@ function halt(err){
 }
 async function rpc(body){
  const rid=crypto.getRandomValues(new Uint32Array(4)).join("-");body={...body,rid}
- let payload=JSON.stringify({...identity,v:3,session,...body})
- if(body.pack&&new Blob([payload]).size>255*1024*1024)payload=JSON.stringify({...identity,v:3,session,rid,action:'result',i:body.i,part:body.part,error:'包过大，请降低 limit 或拆分选区'})
+ let payload=JSON.stringify({...identity,v:3,quality:1,session,...body})
+ if(body.pack&&new Blob([payload]).size>255*1024*1024)payload=JSON.stringify({...identity,v:3,quality:1,session,rid,action:'result',i:body.i,part:body.part,error:'包过大，请降低 limit 或拆分选区'})
  for(let attempt=0;;attempt++){
  let response,reply
  const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),90000)
@@ -71,6 +72,7 @@ async function rpc(body){
 async function poll(){
  try{
   const task=await rpc({action:'poll'})
+  if(task.paused){$('log').textContent='写入已暂停，请核对 review 页及报告';return}
   if(task.finished){$('log').textContent='本端已处理完，异常页 '+task.exceptions+'，请核对报告';return}
   if(task.i===undefined){
    $('log').textContent='队列状态 '+(task.wait||'等待源端')
@@ -89,6 +91,40 @@ $('connect').onclick=()=>{
  session=Date.now()+'-'+Math.random()
  parent.postMessage({pluginMessage:{nonce,inspect:true,url:$('target').value.trim()}},'*')
 }
+function difference(a,b){
+ let changed=0
+ for(let i=0;i<a.length;i+=4){
+  const alpha=a[i+3],beta=b[i+3]
+  if(Math.abs(alpha-beta)>40||[0,1,2].some(k=>Math.abs(a[i+k]*alpha-b[i+k]*beta)>40*255))changed++
+ }
+ return changed*4/a.length
+}
+async function pixels(png){
+ if(typeof png!=='string'||png.length>5600000||!png.startsWith('iVBORw0KGgo'))throw Error('预览 PNG 无效')
+ const img=new Image()
+ img.src='data:image/png;base64,'+png
+ await img.decode()
+ const canvas=document.createElement('canvas')
+ canvas.width=canvas.height=128
+ const ctx=canvas.getContext('2d')
+ ctx.drawImage(img,0,0,128,128)
+ return ctx.getImageData(0,0,128,128).data
+}
+async function compare(m,ref){
+ const png=m.preview
+ delete m.preview
+ if(!m.complete||!ref)return
+ try{
+  const ratio=difference(await pixels(ref.png),await pixels(png))
+  m.audit.visual={index:ref.index,ratio,status:ratio>.08?'mismatch':'pass'}
+  if(ratio>.08)throw Error('差异像素占比 '+(100*ratio).toFixed(1)+'%')
+ }catch(err){
+  m.complete=false
+  if(!m.audit.visual)m.audit.visual={status:'unavailable'}
+  m.summary='视觉抽检需复核'
+  m.log.push(m.summary+' '+err)
+ }
+}
 onmessage=async e=>{
  if(!e.data||(e.data.pluginMessage||e.data).nonce!==nonce)return
  if(!session)return manual(e)
@@ -97,7 +133,8 @@ onmessage=async e=>{
  if(m.identity&&!identity){identity={doc:m.doc,fileKey:m.fileKey,nodeId:m.nodeId,verifiedKey:m.verifiedKey};return poll()}
  if(m.status){$('log').textContent=m.status;return}
  if(active===null||!(m.pack||m.done||m.error))return
- const {i,part}=active;active=null
+ const {i,part,pack}=active;active=null
+ await compare(m,pack.pages[0].preview)
  try{await rpc({...m,action:'result',i,part});poll()}catch(err){halt(err)}
 }
 </script>

@@ -1,6 +1,6 @@
 # MasterGo → Figma
 
-[中文](README.md) · MIT · v0.1.0-beta
+[中文](README.md) · MIT · v0.2.0-beta
 
 Rebuild supported design layers on new Figma pages. Text stays editable, image fills can be replaced and supported shapes remain vectors. Unsupported content is reported. This independent project is unaffiliated with either product.
 
@@ -25,5 +25,7 @@ node scripts/bridge.cjs serve ../my-job
 Setup checks local resources only. The server binds to 127.0.0.1 on port 38471. Open each pair of files and paste each temporary code into its respective plugin. Paste the target link into the Figma plugin as well. **Check the active file yourself.** The file key may be unavailable and node IDs can repeat across files. Keep both plugins open, avoid editing those files and work in another window. There is no desktop control. Clients may still sync designs to their own services. Protect job folders, codes and reports as confidential data.
 
 Check progress in another terminal with `node scripts/bridge.cjs status ../my-job`. Close plugins and stop the server with Ctrl+C before resolving issues. Resume with serve and fresh pairing codes. Interrupted imports require review. Use `node scripts/bridge.cjs resolve ../my-job 0 retry 0` for page index 0 in file index 0 only after confirming no writes. Use empty for confirmed empty source pages and done after manually completing and verifying an entire interrupted page. Partial writes are never rolled back automatically.
+
+Update both plugins and the server together. Keep old jobs with their original tools. Try one complex board first. Version 0.2 checks dimensions, transforms, paints, masks and effects. Filtered SVG fallback is blocked when bounds cannot be trusted. Batch jobs sample the largest visible top-level frame per batch or the largest visible non-slice root. The source PNG stays in the private package. The destination PNG is compared in memory. A pixel differs if any premultiplied channel or alpha differs by more than 40/255 at 128 × 128. Over 8% changed pixels or a target preview failure pauses further writes to that file. Check audit.visual in the report. Source export failures mark the page failed. Manual imports and batches without visible roots skip visual sampling. Small changes and unsampled layers can escape detection.
 
 Review reports and inspect the result. Fixed layouts, detached instances, flattened variant relationships and font substitutions are possible. Bitmaps remain bitmaps. Structural checks do not guarantee visual fidelity. Run `node --test tests/bridge.test.cjs` with the port free. Tests simulate editor APIs and exercise the local server. Real desktop and platform compatibility require separate testing.
