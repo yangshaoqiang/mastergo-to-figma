@@ -235,3 +235,51 @@ test('small local change pauses even when global difference is tiny',async()=>{
  assert.equal(m.audit.visual.local.ratio,100/256)
  assert.equal(m.complete,false)
 })
+test('rotated single path is normalized only when the layer repeats its rotation',()=>{
+ const ctx=importer()
+ const path='<path d="M0 0L4 0L0 5Z" fill="#123456" transform="matrix(0,1,-1,0,5,0)"/>'
+ const a={svg:'<svg>'+path+'</svg>',matrix:[[0,-1,9],[1,0,4]]}
+ assert.equal(ctx.normalizeSvg({...a,svg:'<svg>'+path+path+'</svg>'}),false)
+ assert.equal(ctx.normalizeSvg({...a,matrix:[[1,0,0],[0,1,0]]}),false)
+ assert.equal(ctx.normalizeSvg(a),'rotation')
+ assert.equal(a.type,'VECTOR')
+ assert.equal(a.paths.length,1)
+})
+test('verify nested operands relative to a rotated Boolean without shifting them',()=>{
+ const ctx=importer()
+ const parent={type:'BOOLEAN_OPERATION',absoluteTransform:[[0,-1,60],[1,0,30]]}
+ const n={parent,absoluteTransform:[[0,-1,55],[1,0,37]],relativeTransform:[[1,0,17],[0,1,15]]}
+ const matrix=[[1,0,7],[0,1,5]]
+ assert.deepEqual(structuredClone(ctx.localMatrix(n)),matrix)
+ ctx.restoreBoolean({matrix},n,true)
+ assert.equal(n.relativeTransform[0][2],17)
+})
+test('offline repair validates the entire pair before replacing missing paths and masks',()=>{
+ const recover=require('../scripts/recover.cjs')
+ const base={name:'symbol',width:12,height:10,matrix:[[1,0,0],[0,1,0]],visible:true}
+ const old={...base,id:'a',type:'SVG',svg:'<svg></svg>'}
+ const native={...base,id:'b',type:'VECTOR',paths:[{data:'M0 0L2 1Z'}],isMask:true}
+ const pack=n=>({version:'mg-bridge-1',name:'test',pages:[{nodes:[n]}]})
+ const run=b=>recover(pack(old),pack(b),['a=b'])
+ for(const change of [{width:16},{paths:[]},{fills:[{type:'IMAGE'}]},{visible:false},{name:'other'}]){
+  assert.throws(()=>run({...native,...change}))
+ }
+ assert.throws(()=>recover(pack(old),pack(native),['a=b','a=b']))
+ assert.equal(old.type,'SVG')
+ assert.equal(run(native).length,1)
+ assert.equal(old.id,'a')
+ assert.equal(old.isMask,true)
+ assert.equal(old.svg,undefined)
+ assert.equal(old.type,'VECTOR')
+})
+test('preserve an editable two-stop gradient on a rotated icon',()=>{
+ const ctx=importer()
+ const svg='<svg><defs><linearGradient id="g" x1="1" x2="0" y1="0.5" y2="0.5">'+
+ '<stop offset="0%" stop-color="#112233"/><stop offset="100%" stop-color="#445566"/></linearGradient></defs>'+
+ '<g transform="matrix(0,1,-1,0,4,0)"><path fill="url(#g)" d="M0 0L4 0L0 4Z"/></g></svg>'
+ const a={matrix:[[0,-1,0],[1,0,0]],svg}
+ assert.throws(()=>ctx.normalizeSvg({...a,svg:svg.replace('100%','90%')}))
+ assert.equal(ctx.normalizeSvg(a),'rotation')
+ assert.equal(a.fills[0].gradientStops[1].color.b,102/255)
+ assert.equal(ctx.gradientMatrix(a.fills[0])[0][0],-1)
+})

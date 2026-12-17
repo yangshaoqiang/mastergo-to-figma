@@ -26,15 +26,16 @@ function matches(expected,actual){
  if(expected&&typeof expected==='object')return !!actual&&Object.keys(expected).every(k=>matches(expected[k],actual[k]))
  return actual===expected
 }
-// Only normalize a single solid path with a known MasterGo export structure.
+// Only normalize a single path with a known MasterGo export structure.
 function normalizeSvg(a){
  const svg=a.svg,filtered=/<filter\b/i.test(svg)
- const rotation=/<g\s+transform="matrix\(([^)]+)\)">/.exec(svg)
+ const single=(svg.match(/<[a-zA-Z][\w:-]*/g)||[]).join(' ')==='<svg <path'
+ const rotation=/<g\s+transform="matrix\(([^)]+)\)">/.exec(svg)||(single&&/<path\s[^>]*\stransform="matrix\(([^)]+)\)"/.exec(svg))
  const fail=()=>{throw Error('SVG 滤镜或旋转边界不明确，请重导原生路径')}
  if(!filtered&&!rotation)return false
  if(!filtered){
   const v=rotation[1].split(/[ ,]+/).map(Number),m=a.matrix
-  if(!m||v.length!==6||!matches([m[0][0],m[1][0],m[0][1],m[1][1]],v.slice(0,4))||
+  if(!m||v.length!==6||!v.every(Number.isFinite)||!matches([m[0][0],m[1][0],m[0][1],m[1][1]],v.slice(0,4))||
      !matches(1,v[0]*v[3]-v[1]*v[2])||!matches(1,v[0]**2+v[1]**2)||
      !matches(v[0],v[3])||!matches(v[1],-v[2])||matches(v[0],1))return false
  }
@@ -44,14 +45,15 @@ function normalizeSvg(a){
   return found?found[1]:undefined
  }
  const tags=(svg.match(/<[a-zA-Z][\w:-]*/g)||[]).join(' ')
+ const linear=tags==='<svg <defs <linearGradient <stop <stop <g <path'
  const shadow=tags==='<svg <defs <filter <feFlood <feColorMatrix <feOffset <feGaussianBlur <feColorMatrix <feBlend <feBlend <path'
  const blur=tags==='<svg <defs <filter <feFlood <feBlend <feGaussianBlur <path'
- if(!path||(filtered?!shadow&&!blur:tags!=='<svg <g <path')||
+ if(!path||(filtered?!shadow&&!blur:!linear&&!single&&tags!=='<svg <g <path')||
     /\s(?:style|stroke[\w-]*|opacity|mask|clip-path|class)=/.test(svg)||
     (svg.match(/\stransform=/g)||[]).length!==(filtered?0:1))fail()
  const hex=attr(path[1],'fill'),alpha=Number(attr(path[1],'fill-opacity')||1)
  const d=attr(path[1],'d')||''
- if(!/^#[\da-f]{6}$/i.test(hex)||!(alpha>=0&&alpha<=1)||!/^M[MLQCZ0-9.,\s-]+$/.test(d))fail()
+ if((!linear&&!/^#[\da-f]{6}$/i.test(hex))||!(alpha>=0&&alpha<=1)||!/^M[MLQCZ0-9.,\s-]+$/.test(d))fail()
  const number=/-?(?:\d*\.)?\d+/g
  const coords=(d.match(number)||[]).map(Number)
  if(coords.length<4||coords.length%2||coords.length>20000)fail()
@@ -79,13 +81,39 @@ function normalizeSvg(a){
    effects.push({type:'DROP_SHADOW',radius,offset:{x,y},color:{r:color[4],g:color[9],b:color[14],a:color[18]}})
   }
  }
- const [r,g,b]=hex.slice(1).match(/../g).map(v=>parseInt(v,16)/255)
+ function color(value,a){
+  if(!/^#[\da-f]{6}$/i.test(value)||!(a>=0&&a<=1))fail()
+  const [r,g,b]=value.slice(1).match(/../g).map(v=>parseInt(v,16)/255)
+  return {r,g,b,a}
+ }
+ let fill
+ if(linear){
+  const gradient=/<linearGradient [^>]*>/.exec(svg)[0],id=attr(gradient,'id')
+  if(!id||hex!=='url(#'+id+')'||/gradientUnits|gradientTransform|spreadMethod|href/.test(gradient))fail()
+  const gradientHandlePositions=[1,2].map(i=>({x:Number(attr(gradient,'x'+i)),y:Number(attr(gradient,'y'+i))}))
+  const gradientStops=svg.match(/<stop\b[^>]*>/g).map((tag,i)=>{
+   if(attr(tag,'offset')!==i*100+'%')fail()
+   return {position:i,color:color(attr(tag,'stop-color'),Number(attr(tag,'stop-opacity')||1))}
+  })
+  fill={type:'GRADIENT_LINEAR',gradientHandlePositions,gradientStops,alpha}
+  gradientMatrix(fill)
+ }else fill={type:'SOLID',color:color(hex,alpha)}
  Object.assign(a,{type:'VECTOR',paths:[{data:data.endsWith('Z')?data:data+'Z',windingRule:attr(path[1],'fill-rule')==='evenodd'?'EVENODD':'NONZERO'}],
-  fills:[{type:'SOLID',color:{r,g,b,a:alpha}}],strokes:[],effects})
+  fills:[fill],strokes:[],effects})
  delete a.svg
  return filtered?'filter':'rotation'
 }
-function restoreBoolean(a,n){
+// Boolean operands may report their transform in the enclosing frame.
+function localMatrix(n){
+ const parent=n.parent
+ if(!parent||parent.type!=='BOOLEAN_OPERATION'||!parent.absoluteTransform||!n.absoluteTransform)return n.relativeTransform
+ const [[a,b,x],[c,d,y]]=parent.absoluteTransform
+ const [[u,v,h],[w,z,k]]=n.absoluteTransform
+ const det=a*d-b*c
+ if(Math.abs(det)<1e-9)throw Error('布尔父层变换不可逆')
+ return [[d,-b],[-c,a]].map(([i,j])=>[(i*u+j*w)/det,(i*v+j*z)/det,(i*(h-x)+j*(k-y))/det])
+}
+function restoreBoolean(a,n,checking=false){
  // Child creation can move the boolean's local origin. Keep the first operand
  // as a moving anchor, then position the completed operation in its parent.
  const kids=a.children||[]
@@ -96,7 +124,7 @@ function restoreBoolean(a,n){
    if(!matches(wanted,n.children[i].relativeTransform))n.children[i].relativeTransform=wanted
   }
  }
- if(a.matrix&&!matches(a.matrix,n.relativeTransform))n.relativeTransform=a.matrix
+ if(!checking&&a.matrix&&!matches(a.matrix,n.relativeTransform))n.relativeTransform=a.matrix
 }
 let binding
 async function identify(url){
@@ -180,13 +208,14 @@ figma.ui.onmessage=async m=>{
  if(!await font(fallback)){fonts.delete(JSON.stringify(fallback));throw Error('network: fallback font unavailable')}
  function paint(x){
   const base={visible:x.isVisible!==false,opacity:x.alpha==null?1:x.alpha}
+  if(x.blendMode&&x.blendMode!=='PASS_THROUGH')base.blendMode=x.blendMode
   if(x.type==='IMAGE'){
    if(!images.has(x.key))images.set(x.key,figma.createImage(figma.base64Decode(p.images[x.key])).hash)
    return Object.assign(base,{type:'IMAGE',imageHash:images.get(x.key),scaleMode:x.scaleMode==='FIT'?'FIT':'FILL'})
   }
   if(x.type==='SOLID'){
    const c=x.color
-   return {visible:base.visible,type:'SOLID',color:{r:c.r,g:c.g,b:c.b},opacity:c.a==null?1:c.a}
+   return {...base,type:'SOLID',color:{r:c.r,g:c.g,b:c.b},opacity:c.a==null?1:c.a}
   }
   return Object.assign(base,{type:x.type,gradientStops:x.gradientStops.map(s=>({position:s.position,color:{r:s.color.r,g:s.color.g,b:s.color.b,a:s.color.a==null?1:s.color.a}})),gradientTransform:gradientMatrix(x)})
  }
@@ -292,14 +321,15 @@ figma.ui.onmessage=async m=>{
   const fail=reason=>{throw Error(a.name+' ['+a.id+'] Figma ['+(n&&n.id||'未创建')+'] '+reason)}
   if(!n||n.name!==a.name)fail('缺失或顺序变化')
   for(const k of ['width','height']){
+   if(a.type==='BOOLEAN_OPERATION'&&a[k]>0&&n[k]===0)fail(k+' 布尔运算塌缩')
    if(!Number.isFinite(n[k])||Math.abs(n[k]-a[k])>.5)fail(k+' 尺寸变化')
   }
   if(a.type==='BOOLEAN_OPERATION'&&n.type==='BOOLEAN_OPERATION'&&
-     (a.children||[]).length===n.children.length&&a.children&&a.children.some((c,i)=>c.matrix&&!matches(c.matrix,n.children[i].relativeTransform))){
-   try{restoreBoolean(a,n)}catch(e){fail('布尔运算位置修复失败 '+e)}
+     (a.children||[]).length===n.children.length&&a.children&&a.children.some((c,i)=>c.matrix&&!matches(c.matrix,localMatrix(n.children[i])))){
+   try{restoreBoolean(a,n,true)}catch(e){fail('布尔运算位置修复失败 '+e)}
   }
   if(a.type==='BOOLEAN_OPERATION'&&a.booleanOperation!==n.booleanOperation)fail('布尔运算变化')
-  if(a.matrix&&!matches(a.matrix,n.relativeTransform))fail('位置或变换变化')
+  if(a.matrix&&!matches(a.matrix,localMatrix(n)))fail('位置或变换变化')
   if(a.visible!=null&&a.visible!==n.visible)fail('可见性变化')
   if(!!a.isMask!==!!n.isMask)fail('蒙版变化')
   if(a.opacity!=null&&a.type!=='SLICE'&&!matches(a.opacity,n.opacity))fail('透明度变化')
@@ -326,6 +356,9 @@ figma.ui.onmessage=async m=>{
     verifyImages(a[k],n[k])
     if(type==='SLICE'||(type==='TEXT'&&k==='fills'&&a.runs&&a.runs.some(r=>r.fills&&r.fills.length)))continue
     if(!matches((a[k]||[]).map(paint),n[k]))fail(k+' 填色或描边变化')
+   }
+   if(a.strokes&&a.strokes.length)for(const k of ['strokeWeight','strokeAlign']){
+    if(a[k]!=null&&!matches(a[k],n[k]))fail(k+' 描边变化')
    }
    if(type==='TEXT')for(const r of a.runs||[]){
     if(r.fills&&r.fills.length&&!matches(r.fills.map(paint),n.getRangeFills(r.start,r.end)))fail('文字填色变化')

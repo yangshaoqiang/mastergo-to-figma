@@ -1,6 +1,6 @@
 # MasterGo → Figma
 
-[中文](README.md) · MIT · v0.3.0-beta
+[中文](README.md) · MIT · v0.3.1-beta
 
 Rebuild supported design layers on new Figma pages. Text stays editable, image fills can be replaced and supported shapes remain vectors. Unsupported content is reported. This independent project is unaffiliated with either product.
 
@@ -31,3 +31,13 @@ Update both plugins and the server together. Keep old jobs with their original t
 For a single-board rebuild, choose one trusted .mg.json in the Figma plugin and enter a unique source root ID from pages[].nodes[].id in the optional repair field. A fresh page is created without merging edits from the previous import. Blank imports the whole package. Inspect the result manually. Supported solid single-path exports recover native shadows or blur and remove duplicate rotation. Nested Boolean positions are corrected and checked. Unknown filters and missing paths require review or a fresh export.
 
 Review reports and inspect the result. Fixed layouts, detached instances, flattened variant relationships and font substitutions are possible. Bitmaps remain bitmaps. Structural checks do not guarantee visual fidelity. Run `node --test tests/bridge.test.cjs` with the port free. Tests simulate editor APIs and exercise the local server. Real desktop and platform compatibility require separate testing.
+
+### Offline icon and status bar repair
+
+Prefer a fresh native export. For older packages, explicitly pair trusted nodes from the same project and visually confirm matching artwork and colors first. IDs below are illustrative.
+
+```sh
+node scripts/recover.cjs old.mg.json native.mg.json fixed.mg.json 1:2=3:4 1:5=3:6
+```
+
+Each pair maps an old ID to a native ID. The script checks project name, layer names, tree order, dimensions, visibility, Boolean operations and transforms, allowing different root positions. Group repair targets empty SVGs, masks, repeated paths and transformed Boolean operands. Explicit SVG leaf pairs copy native paths, paints, effects and opacity while retaining target IDs and placement. Structural checks cannot verify artwork or color. Review the report and rebuild a copy using the original board ID in Figma. Inspect at high zoom. Use a new output path and keep packages and reports outside the repository.

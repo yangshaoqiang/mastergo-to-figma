@@ -18,3 +18,4 @@
 !/scripts/setup.cjs
 !/scripts/bridge.cjs
 !/tests/bridge.test.cjs
+!/scripts/recover.cjs
