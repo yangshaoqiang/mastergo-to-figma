@@ -26,6 +26,30 @@ function matches(expected,actual){
  if(expected&&typeof expected==='object')return !!actual&&Object.keys(expected).every(k=>matches(expected[k],actual[k]))
  return actual===expected
 }
+function attr(s,key){
+ const found=new RegExp('\\s'+key+'="([^"]+)"').exec(' '+s)
+ return found?found[1]:undefined
+}
+// Legacy outlined strokes include half the stroke outside each logical edge.
+function svgStrokePadding(a){
+ const m=/^<svg\s+([^>]+)>\s*<path\s+([^>]+)\/>\s*<\/svg>$/.exec(a.svg)
+ if(!m||a.isMask||!(a.width>0&&a.height>0)||/\s(?:style|stroke[\w-]*|filter|mask|clip-path|transform|class)\s*=/.test(a.svg))return 0
+ if(attr(m[2],'fill-rule')!=='evenodd'||!/^#[\da-f]{6}$/i.test(attr(m[2],'fill'))||
+    !/^M[LQC0-9.,\s-]+Z$/.test(attr(m[2],'d')))return 0
+ const w=Number(attr(m[1],'width')),h=Number(attr(m[1],'height'))
+ const box=(attr(m[1],'viewBox')||'').split(/[ ,]+/).map(Number)
+ const d=w-a.width
+ return d>.01&&matches(d,h-a.height)&&matches([0,0,w,h],box)?d/2:0
+}
+function resizeSvg(a,n){
+ const pad=svgStrokePadding(a)
+ if(!pad||n.children.length!==1||n.children[0].type!=='VECTOR')return n.resize(Math.max(.01,a.width),Math.max(.01,a.height))
+ const v=n.children[0],x=v.x-pad,y=v.y-pad,w=v.width,h=v.height
+ n.resizeWithoutConstraints(a.width,a.height)
+ n.clipsContent=false
+ v.x=x;v.y=y
+ if(!matches([x,y,w,h],[v.x,v.y,v.width,v.height])||n.clipsContent)throw Error('SVG 描边外扩异常')
+}
 // Only normalize a single path with a known MasterGo export structure.
 function normalizeSvg(a){
  const svg=a.svg,filtered=/<filter\b/i.test(svg)
@@ -40,10 +64,6 @@ function normalizeSvg(a){
      !matches(v[0],v[3])||!matches(v[1],-v[2])||matches(v[0],1))return false
  }
  const path=/<path\s+([^>]+)\/>/.exec(svg)
- const attr=(s,key)=>{
-  const found=new RegExp('\\s'+key+'="([^"]+)"').exec(' '+s)
-  return found?found[1]:undefined
- }
  const tags=(svg.match(/<[a-zA-Z][\w:-]*/g)||[]).join(' ')
  const linear=tags==='<svg <defs <linearGradient <stop <stop <g <path'
  const shadow=tags==='<svg <defs <filter <feFlood <feColorMatrix <feOffset <feGaussianBlur <feColorMatrix <feBlend <feBlend <path'
@@ -229,7 +249,7 @@ figma.ui.onmessage=async m=>{
    const n=figma.createNodeFromSvg(a.svg)
    target=n.id;parent.appendChild(n);n.name=a.name;if(a.isMask)n.isMask=true
    if(++count%100===0)send({status:'已创建 '+count+' 层'})
-   attempt(()=>n.resize(Math.max(.01,a.width),Math.max(.01,a.height)))
+   attempt(()=>resizeSvg(a,n))
    if(a.matrix)attempt(()=>{n.relativeTransform=a.matrix})
    if(a.opacity!=null)attempt(()=>{n.opacity=a.opacity})
    n.visible=a.visible!==false;n.locked=false
@@ -248,7 +268,7 @@ figma.ui.onmessage=async m=>{
   if('clipsContent' in n)n.clipsContent=!!a.clipsContent
   attempt(()=>{n.fills=(a.fills||[]).map(paint)})
   attempt(()=>{n.strokes=(a.strokes||[]).map(paint)})
-  for(const k of ['strokeWeight','strokeAlign','cornerRadius','opacity','visible'])if(a[k]!=null&&k in n)attempt(()=>{n[k]=a[k]})
+  for(const k of ['strokeWeight','strokeAlign','strokeCap','cornerRadius','opacity','visible'])if(a[k]!=null&&k in n)attempt(()=>{n[k]=a[k]})
   if(a.effects)attempt(()=>{n.effects=a.effects.map(effect)})
   if(t==='TEXT'){
    n.fontName=fallback;n.characters=a.characters||'';n.textAutoResize='NONE'
@@ -357,7 +377,7 @@ figma.ui.onmessage=async m=>{
     if(type==='SLICE'||(type==='TEXT'&&k==='fills'&&a.runs&&a.runs.some(r=>r.fills&&r.fills.length)))continue
     if(!matches((a[k]||[]).map(paint),n[k]))fail(k+' 填色或描边变化')
    }
-   if(a.strokes&&a.strokes.length)for(const k of ['strokeWeight','strokeAlign']){
+   if(a.strokes&&a.strokes.length)for(const k of ['strokeWeight','strokeAlign','strokeCap']){
     if(a[k]!=null&&!matches(a[k],n[k]))fail(k+' 描边变化')
    }
    if(type==='TEXT')for(const r of a.runs||[]){

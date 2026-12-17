@@ -1,6 +1,6 @@
 # MasterGo → Figma
 
-[中文](README.md) · MIT · v0.3.1-beta
+[中文](README.md) · MIT · v0.3.2-beta
 
 Rebuild supported design layers on new Figma pages. Text stays editable, image fills can be replaced and supported shapes remain vectors. Unsupported content is reported. This independent project is unaffiliated with either product.
 

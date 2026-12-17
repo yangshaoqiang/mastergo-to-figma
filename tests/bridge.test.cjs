@@ -258,7 +258,7 @@ test('offline repair validates the entire pair before replacing missing paths an
  const recover=require('../scripts/recover.cjs')
  const base={name:'symbol',width:12,height:10,matrix:[[1,0,0],[0,1,0]],visible:true}
  const old={...base,id:'a',type:'SVG',svg:'<svg></svg>'}
- const native={...base,id:'b',type:'VECTOR',paths:[{data:'M0 0L2 1Z'}],isMask:true}
+ const native={...base,id:'b',type:'VECTOR',paths:[{data:'M0 0L2 1Z'}],isMask:true,strokeCap:'ROUND'}
  const pack=n=>({version:'mg-bridge-1',name:'test',pages:[{nodes:[n]}]})
  const run=b=>recover(pack(old),pack(b),['a=b'])
  for(const change of [{width:16},{paths:[]},{fills:[{type:'IMAGE'}]},{visible:false},{name:'other'}]){
@@ -269,6 +269,7 @@ test('offline repair validates the entire pair before replacing missing paths an
  assert.equal(run(native).length,1)
  assert.equal(old.id,'a')
  assert.equal(old.isMask,true)
+ assert.equal(old.strokeCap,'ROUND')
  assert.equal(old.svg,undefined)
  assert.equal(old.type,'VECTOR')
 })
@@ -282,4 +283,22 @@ test('preserve an editable two-stop gradient on a rotated icon',()=>{
  assert.equal(ctx.normalizeSvg(a),'rotation')
  assert.equal(a.fills[0].gradientStops[1].color.b,102/255)
  assert.equal(ctx.gradientMatrix(a.fills[0])[0][0],-1)
+})
+
+test('preserve fractional outlined strokes without stretching the path to the viewport',()=>{
+ const ctx=importer()
+ const svg='<svg width="12.5" height="7.5" viewBox="0 0 12.5 7.5"><path d="M0 0L6 7L12 0Z" fill-rule="evenodd" fill="#ffffff"/></svg>'
+ const a={svg,width:9,height:4}
+ const v={type:'VECTOR',x:.1,y:0,width:12.3,height:7}
+ const n={children:[v],clipsContent:true,resizeWithoutConstraints(w,h){assert.deepEqual([w,h],[9,4])}}
+ ctx.resizeSvg(a,n)
+ assert.equal(n.clipsContent,false)
+ assert.deepEqual([v.x,v.y,v.width,v.height],[-1.65,-1.75,12.3,7])
+ for(const other of [svg.replace('7.5','8'),svg.replace('0 0','1 0'),svg.replace('<path','<path transform="scale(2)"'),
+  svg.replace('<path','<path filter="url(#f)"'),svg.replace('<path','<path/><path'),svg.replace('Z"','"')]){
+  assert.equal(ctx.svgStrokePadding({...a,svg:other}),0)
+ }
+ assert.equal(ctx.svgStrokePadding({...a,isMask:true}),0)
+ assert.equal(ctx.svgStrokePadding({...a,width:8}),0)
+ assert.equal(ctx.resizeSvg(a,{children:[v,v],resize(){return 'normal'}}),'normal')
 })

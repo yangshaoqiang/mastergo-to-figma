@@ -47,7 +47,7 @@ function recover(pack,reference,pairs){
  for(const [a,b] of updates){
   delete a.svg
   a.type='VECTOR'
-  for(const k of ['paths','fills','strokes','effects','strokeWeight','strokeAlign','opacity','isMask']){
+  for(const k of ['paths','fills','strokes','effects','strokeWeight','strokeAlign','strokeCap','opacity','isMask']){
    if(b[k]!=null)a[k]=b[k]
    else delete a[k]
   }

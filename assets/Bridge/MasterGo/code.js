@@ -82,6 +82,7 @@ mg.ui.onmessage=async event=>{
        a.paths=list.map(x=>({windingRule:/even/i.test(x.windingRule)?'EVENODD':'NONZERO',data:x.data}))
        a.type='VECTOR';a.fills=await paints(n.fills);a.strokes=await paints(n.strokes)
        for(const k of ['strokeWeight','strokeAlign'])if(['number','string'].includes(typeof n[k]))a[k]=n[k]
+       if(['NONE','ROUND','SQUARE'].includes(n.strokeCap))a.strokeCap=n.strokeCap
        return a
       }
      }

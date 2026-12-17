@@ -1,6 +1,6 @@
 # MasterGo → Figma
 
-[English](README_EN.md) · MIT · v0.3.1-beta
+[English](README_EN.md) · MIT · v0.3.2-beta
 
 将 MasterGo 画板迁移到 Figma 新页面。文字保留为文字，图片保留为可替换填充，支持的图形保留为矢量。遇到无法转换的内容会报告异常，不使用整页截图兜底。
 
