@@ -19,3 +19,4 @@
 !/scripts/bridge.cjs
 !/tests/bridge.test.cjs
 !/scripts/recover.cjs
+!/scripts/crop.cjs

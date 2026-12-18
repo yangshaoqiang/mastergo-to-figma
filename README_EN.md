@@ -1,6 +1,6 @@
 # MasterGo → Figma
 
-[中文](README.md) · MIT · v0.3.2-beta
+[中文](README.md) · MIT · v0.3.3-beta
 
 Rebuild supported design layers on new Figma pages. Text stays editable, image fills can be replaced and supported shapes remain vectors. Unsupported content is reported. This independent project is unaffiliated with either product.
 
@@ -41,3 +41,13 @@ node scripts/recover.cjs old.mg.json native.mg.json fixed.mg.json 1:2=3:4 1:5=3:
 ```
 
 Each pair maps an old ID to a native ID. The script checks project name, layer names, tree order, dimensions, visibility, Boolean operations and transforms, allowing different root positions. Group repair targets empty SVGs, masks, repeated paths and transformed Boolean operands. Explicit SVG leaf pairs copy native paths, paints, effects and opacity while retaining target IDs and placement. Structural checks cannot verify artwork or color. Review the report and rebuild a copy using the original board ID in Figma. Inspect at high zoom. Use a new output path and keep packages and reports outside the repository.
+
+## Crop review
+
+Reopen both plugins and use the matching service for new jobs. Older pairing revisions are rejected. Each CROP paint keeps its own normalized matrix when available. MasterGo may omit it. Missing or invalid matrices produce a replaceable FILL and pause the batch for review. The log identifies the source layer, paint location and asset key. audit.crops counts valid matrices and audit.review counts unresolved items, including TILE, STRETCH and nonuniform blur.
+
+After comparing the exact source layer preview with the original asset, run `node scripts/crop.cjs input.mg.json patches.json new.mg.json`. The example below illustrates patches.json. For an unrotated crop, use [width, 0, left] and [0, height, top] normalized to the original image. Keep layer flips separate. Use zero-based indices, field strokes for strokes and an optional run index for text fills. The script requires a unique layer and matching embedded asset and refuses to overwrite files. Rebuild one board on a new page and verify the crop, mask direction and blur.
+
+```json
+[{"id":"1:3","field":"fills","index":0,"key":"i0","imageTransform":[[0.6,0,0.2],[0,0.5,0.1]]}]
+```

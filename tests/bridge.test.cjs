@@ -63,7 +63,7 @@ test('queue authentication, replay, batching, recovery and review',{timeout:1500
  async function rpc(role,body={},key=keys[role]){
   const identity=role==='mg'?{doc:plan[0].source,ids:['1:1','1:2','1:3']}:{doc:'DemoKey',fileKey:'DemoKey',nodeId:'1:2'}
   const r=await fetch('http://127.0.0.1:38471/'+role,{method:'POST',headers:{Authorization:'Bearer '+key},
-   body:JSON.stringify({...identity,v:3,quality:2,action:'poll',session:'test-session',rid:String(++serial),...body})})
+   body:JSON.stringify({...identity,v:3,quality:3,action:'poll',session:'test-session',rid:String(++serial),...body})})
   return r.json()
  }
  assert.ok((await rpc('mg',{},'bad')).error)
@@ -78,7 +78,7 @@ test('queue authentication, replay, batching, recovery and review',{timeout:1500
  assert.ok((await rpc('mg',first)).ok)
  assert.equal((await rpc('mg')).offset,10)
  await rpc('mg',{action:'result',i:0,part:1,pack:pack('1:1',['10'])})
- assert.ok((await rpc('fg',{quality:1})).error)
+ assert.ok((await rpc('fg',{quality:2})).error)
  const poll={rid:'22222222'}
  const task=await rpc('fg',poll)
  assert.equal(task.pack.count,10)
@@ -121,6 +121,16 @@ test('MasterGo verifies the document, waits for a stable page and exports a batc
  await send({...request,tick:1,last:reply.last})
  assert.equal(reply.pack.pages[0].preview.png,'AQID')
  assert.equal(reply.pack.count,1)
+ const matrix=[[.7,0,.1],[0,.4,.2]]
+ const image={type:'IMAGE',imageRef:'shared',scaleMode:'CROP'}
+ mg.getImageByHref=()=>({async getBytesAsync(){return [1,2,3]}})
+ Object.assign(page.children[0],{fills:[{...image,imageTransform:matrix},image],isMask:true,isMaskOutline:true})
+ await send({...request,tick:2,last:page.children.length})
+ const [layer]=reply.pack.pages[0].nodes
+ assert.equal(layer.isMaskOutline,true)
+ assert.deepEqual(layer.fills[0].imageTransform,matrix)
+ assert.equal(layer.fills[1].imageTransform,undefined)
+ assert.equal(layer.fills[0].key,layer.fills[1].key)
  assert.equal(reply.pack.pages[0].nodes[0].id,'1:3')
 })
 
@@ -301,4 +311,76 @@ test('preserve fractional outlined strokes without stretching the path to the vi
  assert.equal(ctx.svgStrokePadding({...a,isMask:true}),0)
  assert.equal(ctx.svgStrokePadding({...a,width:8}),0)
  assert.equal(ctx.resizeSvg(a,{children:[v,v],resize(){return 'normal'}}),'normal')
+})
+
+async function cropImport(matrices,override={},alter){
+ const {figma}=importer()
+ let result,node
+ Object.assign(figma,{
+  async loadFontAsync(){},async setCurrentPageAsync(){},createPage(){return {type:'PAGE',id:'page',children:[],appendChild(n){this.children.push(n)}}},
+  base64Decode:atob,createImage(){return {hash:'shared'}},
+  createRectangle(){
+   node={type:'RECTANGLE',visible:true,opacity:1,resize(width,height){Object.assign(this,{width,height})}}
+   if(alter)alter(node)
+   return node
+  }
+ })
+ figma.ui.postMessage=m=>{result=m}
+ const fills=matrices.map(imageTransform=>({type:'IMAGE',key:'p5',scaleMode:'CROP',imageTransform,alpha:.45}))
+ const layer={...sample.pages[1].nodes[0],id:'source',fills,...override}
+ await figma.ui.onmessage({pack:{...sample,count:1,pages:[{name:'test',nodes:[layer]}]}})
+ return {result,node}
+}
+test('independent editable crops preserve reflections, gradient masks and blur',async()=>{
+ const matrices=[[[.5,0,.2],[0,.3,.1]],[[-.5,0,.8],[0,.4,.2]]]
+ const {result,node}=await cropImport(matrices,{isMask:true,effects:[{type:'LAYER_BLUR',radius:12,gradient:{mode:'EVEN'}}]})
+ assert.equal(result.complete,true,JSON.stringify(result))
+ assert.equal(result.audit.crops,2)
+ assert.equal(node.maskType,'ALPHA')
+ assert.equal(node.effects[0].radius,12)
+ assert.equal(node.fills[1].opacity,.45)
+ assert.equal(node.fills[0].scaleMode,'CROP')
+ assert.deepEqual(node.fills[1].imageTransform,matrices[1])
+ const gradient={type:'GRADIENT_LINEAR',gradientHandlePositions:[{x:0,y:1},{x:0,y:0}],gradientStops:[1,0].map((a,position)=>({position,color:{r:0,g:0,b:0,a}}))}
+ const mask=await cropImport([],{isMask:true,fills:[gradient]})
+ assert.equal(mask.result.complete,true)
+ assert.equal(mask.node.fills[0].gradientTransform[0][1],-1)
+ assert.equal(mask.node.fills[0].gradientStops[1].color.a,0)
+})
+test('missing and invalid crops remain editable and require review',async()=>{
+ const {result,node}=await cropImport([undefined,[[0,0,0],[0,1,0]],[[1,2]],[[1,0,NaN],[0,1,0]]])
+ assert.equal(result.complete,false)
+ assert.equal(result.audit.review,4)
+ assert.match(result.log[0],/source.*fills\[0\].*p5/)
+ assert.equal(node.fills[0].scaleMode,'FILL')
+ assert.equal(node.fills[0].imageHash,'shared')
+ const blur=await cropImport([],{effects:[{type:'LAYER_BLUR',radius:5,gradient:{mode:'LINEAR'}}]})
+ assert.equal(blur.result.complete,false)
+ assert.equal(blur.result.audit.review,1)
+})
+test('readback rejects a silently discarded crop',async()=>{
+ const {result}=await cropImport([[[1,0,0],[0,.5,0]]],{},n=>{
+  Object.defineProperty(n,'fills',{set(v){this.saved=v.map(x=>({...x,imageTransform:undefined}))},get(){return this.saved}})
+ })
+ assert.equal(result.complete,false)
+ assert.match(result.log.join(' '),/fills/)
+})
+test('offline crop correction checks identity, matrix and exclusive output',t=>{
+ const repair=require('../scripts/crop.cjs')
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-crop-'))
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
+ const pack=structuredClone(sample)
+ const n=pack.pages[1].nodes[0]
+ n.id='photo'
+ n.fills[0].scaleMode='CROP'
+ const patch={id:n.id,key:'p5',index:0,imageTransform:[[.5,0,0],[0,.4,.3]]}
+ for(const change of [{id:'a'},{key:'wrong'},{index:1},{imageTransform:[[1,1,0],[2,2,0]]}])
+  assert.throws(()=>repair(pack,[{...patch,...change}]))
+ fs.writeFileSync(path.join(dir,'input'),JSON.stringify(pack))
+ fs.writeFileSync(path.join(dir,'patch'),JSON.stringify([patch]))
+ const run=()=>execFileSync(process.execPath,[require.resolve('../scripts/crop.cjs'),'input','patch','output'],{cwd:dir,stdio:'pipe'})
+ run()
+ assert.throws(run)
+ assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir,'output'))).pages[1].nodes[0].fills[0].imageTransform,patch.imageTransform)
+ assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir,'input'))),pack)
 })

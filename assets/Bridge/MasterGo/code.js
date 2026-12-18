@@ -46,14 +46,17 @@ mg.ui.onmessage=async event=>{
     }else pack.images[key]=encode(bytes)
     assets.set(p.imageRef,key)
    }
-   result.push({type:'IMAGE',key:assets.get(p.imageRef),scaleMode:p.scaleMode,isVisible:p.isVisible,alpha:p.alpha})
+   const image={type:'IMAGE',key:assets.get(p.imageRef),scaleMode:p.scaleMode,isVisible:p.isVisible,alpha:p.alpha,blendMode:p.blendMode}
+   // The same asset may have different crops in different paints.
+   if(p.scaleMode==='CROP'&&Array.isArray(p.imageTransform))image.imageTransform=p.imageTransform
+   result.push(image)
   }
   return result
  }
  async function read(n,root){
   if(++pack.count%100===0)send({status:'已处理 '+pack.count+' 个图层'})
   const a={id:n.id,name:n.name,type:n.type,width:n.width,height:n.height,matrix:root?n.absoluteTransform:n.relativeTransform,visible:n.isVisible,locked:n.isLocked,opacity:n.opacity}
-  if(n.isMask)a.isMask=true
+  if(n.isMask){a.isMask=true;a.isMaskOutline=!!n.isMaskOutline;a.isMaskVisible=!!n.isMaskVisible}
  if(n.effects&&n.effects.length)a.effects=n.effects
  const warn=s=>pack.issues.push(n.name+' ['+n.id+'] '+s)
   try{

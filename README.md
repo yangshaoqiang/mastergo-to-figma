@@ -1,6 +1,6 @@
 # MasterGo → Figma
 
-[English](README_EN.md) · MIT · v0.3.2-beta
+[English](README_EN.md) · MIT · v0.3.3-beta
 
 将 MasterGo 画板迁移到 Figma 新页面。文字保留为文字，图片保留为可替换填充，支持的图形保留为矢量。遇到无法转换的内容会报告异常，不使用整页截图兜底。
 
@@ -71,3 +71,13 @@ node scripts/recover.cjs old.mg.json native.mg.json fixed.mg.json 1:2=3:4 1:5=3:
 ```
 
 每对左侧为旧节点，右侧为原生节点。脚本核对项目名、层名、层级、尺寸、可见性、布尔类型和变换，允许根位置不同。选中组时只恢复空 SVG、蒙版、重复路径和布尔内带矩阵的路径。直接指定 SVG 叶节点会使用参考矢量的路径、填充、描边、效果与透明度，保留原 ID 和位置。脚本无法判断图案和颜色是否一致。检查输出清单后用 Figma 插件按原画板 ID 重建副本并放大核对。输出必须是新文件。所有包与清单均留在仓库外。
+
+## 图片裁剪复核
+
+升级时重新打开两个插件并在新任务中使用配套服务。旧配对版本会被拒绝。每个 CROP 填充单独保存可用的归一化矩阵。MasterGo 可能不提供该值。缺失或无效时暂用可替换的 FILL，记录源 ID、填充位置和图片键，批次进入 review。audit.crops 统计有效矩阵，audit.review 统计待核对项。TILE、STRETCH 和非均匀模糊也需复核。
+
+确认同一原图和源图层预览后，运行 `node scripts/crop.cjs input.mg.json patches.json new.mg.json`。下例仅演示 patches.json 格式。坐标按原图宽高归一化，未旋转时两行分别为 [宽度, 0, 左边距] 和 [0, 高度, 上边距]。图层翻转单独处理。index 从 0 开始，描边用 strokes，文字分段加 run 序号。只接受唯一源 ID 和匹配的内嵌图片，拒绝覆盖文件。用新包在新页复核单画板的裁剪、蒙版渐变和模糊。
+
+```json
+[{"id":"1:3","field":"fills","index":0,"key":"i0","imageTransform":[[0.6,0,0.2],[0,0.5,0.1]]}]
+```

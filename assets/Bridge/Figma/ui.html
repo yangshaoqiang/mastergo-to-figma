@@ -55,8 +55,8 @@ function halt(err){
 }
 async function rpc(body){
  const rid=crypto.getRandomValues(new Uint32Array(4)).join("-");body={...body,rid}
- let payload=JSON.stringify({...identity,v:3,quality:2,session,...body})
- if(body.pack&&new Blob([payload]).size>255*1024*1024)payload=JSON.stringify({...identity,v:3,quality:2,session,rid,action:'result',i:body.i,part:body.part,error:'包过大，请降低 limit 或拆分选区'})
+ let payload=JSON.stringify({...identity,v:3,quality:3,session,...body})
+ if(body.pack&&new Blob([payload]).size>255*1024*1024)payload=JSON.stringify({...identity,v:3,quality:3,session,rid,action:'result',i:body.i,part:body.part,error:'包过大，请降低 limit 或拆分选区'})
  for(let attempt=0;;attempt++){
  let response,reply
  const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),90000)
@@ -135,7 +135,7 @@ async function pixels(png){
 async function compare(m,ref){
  const png=m.preview
  delete m.preview
- if(!m.complete||!ref)return
+ if(!ref||(!m.complete&&!png))return
  try{
   const a=await pixels(ref.png),b=await pixels(png)
   const ratio=difference(a,b),local=localDifference(a,b)

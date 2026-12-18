@@ -60,7 +60,7 @@ check(cmd==='serve','未知操作')
 const keys={mg:crypto.randomBytes(16).toString('hex'),fg:crypto.randomBytes(16).toString('hex')}
 const sessions={},receipts=new Map()
 function next(role,b){
- check(b.v===3&&b.quality===2,'请更新两端插件至 0.3')
+ check(b.v===3&&b.quality===3,'请更新两端插件至 0.3.3-beta')
  const mg=role==='mg',j=data.jobs.find(x=>b.doc===(mg?x.source:x.target))
  check(j,'文件不在清单')
  if(!mg)check(j.target===b.fileKey&&b.nodeId===j.nodeId,'目标文件或节点不匹配')

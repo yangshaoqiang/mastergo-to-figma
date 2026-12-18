@@ -20,6 +20,11 @@ function gradientMatrix(x){
  return [[dx/length2,dy/length2,-(dx*u+dy*v)/length2],
          [-dy/length2,dx/length2,.5+(dy*u-dx*v)/length2]]
 }
+function validCrop(m){
+ if(!Array.isArray(m)||m.length!==2||!m.every(row=>Array.isArray(row)&&row.length===3&&row.every(Number.isFinite)))return false
+ const det=m[0][0]*m[1][1]-m[0][1]*m[1][0]
+ return Number.isFinite(det)&&Math.abs(det)>1e-12
+}
 function matches(expected,actual){
  if(typeof expected==='number')return Number.isFinite(actual)&&Math.abs(expected-actual)<.001
  if(Array.isArray(expected))return Array.isArray(actual)&&actual.length===expected.length&&expected.every((v,i)=>matches(v,actual[i]))
@@ -182,7 +187,7 @@ figma.ui.onmessage=async m=>{
  if(busy)return
  busy=true
  let preview
- const audit={rotation:0,filter:0,properties:0,checked:0,text:0,svg:0,images:0},batches=[],log=[],images=new Map(),masters=new Map(),pending=[]
+ const audit={rotation:0,filter:0,properties:0,checked:0,text:0,svg:0,images:0,crops:0,review:0},batches=[],log=[],images=new Map(),masters=new Map(),pending=[]
  let count=0,created=0,complete=false,destination,lastPage,roots=0
  try{
  let p=m.pack
@@ -202,6 +207,25 @@ figma.ui.onmessage=async m=>{
  }
  function checkLayer(a){
   expected++
+  function review(reason){
+   audit.review++
+   log.push(a.name+' ['+a.id+'] '+reason)
+  }
+  function inspect(items,path){
+   for(const [i,x] of (items||[]).entries()){
+    if(x.type!=='IMAGE')continue
+    const label=path+'['+i+'] '+x.key+' '
+    if(x.scaleMode==='CROP'){
+     if(validCrop(x.imageTransform))audit.crops++
+     else review(label+'CROP 缺少有效裁剪矩阵，暂用 FILL')
+    }else if(x.scaleMode&&!['FIT','FILL'].includes(x.scaleMode))review(label+x.scaleMode+' 暂用 FILL')
+   }
+  }
+  if(a.isMask&&a.isMaskVisible)review('请核对蒙版本身的可见内容')
+  inspect(a.fills,'fills')
+  inspect(a.strokes,'strokes')
+  for(const [i,r] of (a.runs||[]).entries())inspect(r.fills,'runs['+i+'].fills')
+  for(const e of a.effects||[])if(/BLUR$/.test(e.type)&&e.gradient&&e.gradient.mode!=='EVEN')review('非均匀模糊暂按均匀模糊处理')
   if(!['FRAME','GROUP','SECTION','COMPONENT','COMPONENT_SET','INSTANCE','RECTANGLE','ELLIPSE','TEXT','VECTOR','SVG','INTELLIGENT_CONTAINER','SLICE','BOOLEAN_OPERATION'].includes(a.type))throw Error(a.name+' 不支持 '+a.type)
   if(a.type==='TEXT'&&typeof a.characters!=='string')throw Error('缺文字内容')
   if(a.type==='SVG'&&(!/<svg[\s>]/i.test(a.svg)||/<(?:[\w-]+:)?(?:image|feImage|foreignObject|text)\b|data:image/i.test(a.svg)))throw Error('不支持的 SVG '+a.name)
@@ -231,6 +255,9 @@ figma.ui.onmessage=async m=>{
   if(x.blendMode&&x.blendMode!=='PASS_THROUGH')base.blendMode=x.blendMode
   if(x.type==='IMAGE'){
    if(!images.has(x.key))images.set(x.key,figma.createImage(figma.base64Decode(p.images[x.key])).hash)
+   if(x.scaleMode==='CROP'&&validCrop(x.imageTransform)){
+    return {...base,type:'IMAGE',imageHash:images.get(x.key),scaleMode:'CROP',imageTransform:x.imageTransform}
+   }
    return Object.assign(base,{type:'IMAGE',imageHash:images.get(x.key),scaleMode:x.scaleMode==='FIT'?'FIT':'FILL'})
   }
   if(x.type==='SOLID'){
@@ -247,7 +274,7 @@ figma.ui.onmessage=async m=>{
   const t=a.type
   if(t==='SVG'){
    const n=figma.createNodeFromSvg(a.svg)
-   target=n.id;parent.appendChild(n);n.name=a.name;if(a.isMask)n.isMask=true
+   target=n.id;parent.appendChild(n);n.name=a.name;if(a.isMask){n.isMask=true;n.maskType=a.isMaskOutline?'VECTOR':'ALPHA'}
    if(++count%100===0)send({status:'已创建 '+count+' 层'})
    attempt(()=>resizeSvg(a,n))
    if(a.matrix)attempt(()=>{n.relativeTransform=a.matrix})
@@ -257,7 +284,7 @@ figma.ui.onmessage=async m=>{
   }
   const n=t==='VECTOR'?figma.createVector():t==='TEXT'?figma.createText():t==='COMPONENT'?figma.createComponent():t==='ELLIPSE'?figma.createEllipse():t==='SLICE'?figma.createSlice():t==='BOOLEAN_OPERATION'?figma.createBooleanOperation():t==='RECTANGLE'?figma.createRectangle():figma.createFrame()
   target=n.id;parent.appendChild(n)
-  n.name=a.name;if(a.isMask)n.isMask=true
+  n.name=a.name;if(a.isMask){n.isMask=true;n.maskType=a.isMaskOutline?'VECTOR':'ALPHA'}
   if(++count%100===0)send({status:'已创建 '+count+' 层'})
   if(t==='SLICE'){n.visible=a.visible!==false;n.resize(a.width,a.height);n.relativeTransform=a.matrix;n.locked=false;return}
   if(t==='VECTOR'&&!a.emptyNetwork)n.vectorPaths=a.paths
@@ -351,7 +378,7 @@ figma.ui.onmessage=async m=>{
   if(a.type==='BOOLEAN_OPERATION'&&a.booleanOperation!==n.booleanOperation)fail('布尔运算变化')
   if(a.matrix&&!matches(a.matrix,localMatrix(n)))fail('位置或变换变化')
   if(a.visible!=null&&a.visible!==n.visible)fail('可见性变化')
-  if(!!a.isMask!==!!n.isMask)fail('蒙版变化')
+  if(!!a.isMask!==!!n.isMask||(a.isMask&&n.maskType!==(a.isMaskOutline?'VECTOR':'ALPHA')))fail('蒙版变化')
   if(a.opacity!=null&&a.type!=='SLICE'&&!matches(a.opacity,n.opacity))fail('透明度变化')
   if(a.type==='SVG'){
    const leaves=n.findAll()
@@ -408,7 +435,7 @@ figma.ui.onmessage=async m=>{
    else audit.visual={status:'no-visible-root'}
   }
  }
- complete=audit.checked===expected&&count===expected
+ complete=!audit.review&&audit.checked===expected&&count===expected
  }catch(e){log.push('中断 '+e)}
  finally{busy=false;send({done:true,preview,complete,destination,roots,count,audit,summary:(complete?'结构及属性检查通过 ':'需复核 ')+created+' 页 · '+count+' 层 · '+log.length+' 条提示',log})}
 }
