@@ -12,7 +12,7 @@ const sample = require('../examples/sample.mg.json')
 test('Figma checks the link and imports native layers in a simulated editor',async()=>{
  let reply
  const pages=[]
- const node=type=>()=>({type,visible:true,opacity:1,children:[],appendChild(n){this.children.push(n)},resize(width,height){Object.assign(this,{width,height})},setRangeFills(i,j,v){this.range=v},getRangeFills(){return this.range},setRangeFontSize(){},setRangeFontName(){}})
+ const node=type=>()=>({type,visible:true,opacity:1,children:[],appendChild(n){this.children.push(n)},resize(width,height){Object.assign(this,{width,height})},setRangeFills(i,j,v){this.range=v},getRangeFills(){return this.range},getRangeAllFontNames(){return [this.fontName]},setRangeFontSize(){},setRangeFontName(){}})
  const figma={
   showUI(){},ui:{postMessage(m){reply=m}},async getNodeByIdAsync(id){return id==='1:2'?{}:null},
   createPage(){const p=node('PAGE')();pages.push(p);p.id='page'+pages.length;return p},
@@ -63,12 +63,20 @@ test('queue authentication, replay, batching, recovery and review',{timeout:1500
  async function rpc(role,body={},key=keys[role]){
   const identity=role==='mg'?{doc:plan[0].source,ids:['1:1','1:2','1:3']}:{doc:'DemoKey',fileKey:'DemoKey',nodeId:'1:2'}
   const r=await fetch('http://127.0.0.1:38471/'+role,{method:'POST',headers:{Authorization:'Bearer '+key},
-   body:JSON.stringify({...identity,v:3,quality:3,action:'poll',session:'test-session',rid:String(++serial),...body})})
+   body:JSON.stringify({...identity,v:3,quality:4,release:'0.4.0-beta',action:'poll',session:'test-session',rid:String(++serial),...body})})
   return r.json()
  }
  assert.ok((await rpc('mg',{},'bad')).error)
  assert.ok((await rpc('fg',{nodeId:'9:9'})).error)
+ assert.ok((await rpc('mg',{release:'0.3.3-beta'})).error)
+ const doctor=()=>JSON.parse(run('doctor'))
+ assert.equal(doctor().jobs[0].plugins[0].handshake,'unknown')
  assert.equal((await rpc('mg')).limit,30)
+ const info=doctor()
+ assert.equal(info.jobs[0].plugins[0].handshake,'observed')
+ assert.equal(info.jobs[0].plugins[0].inFlight,true)
+ assert.equal(info.jobs[0].plugins[1].handshake,'unknown')
+ assert.ok(!fs.readFileSync(path.join(dir,'activity.json'),'utf8').includes(keys.mg))
  await rpc('mg',{action:'result',i:0,part:0,error:'memory'})
  assert.equal((await rpc('mg')).limit,10)
  const order=Array.from({length:11},(_,i)=>String(i))
@@ -383,4 +391,54 @@ test('offline crop correction checks identity, matrix and exclusive output',t=>{
  assert.throws(run)
  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir,'output'))).pages[1].nodes[0].fills[0].imageTransform,patch.imageTransform)
  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir,'input'))),pack)
+})
+
+test('visible mask review includes both layer IDs',async()=>{
+ const {result}=await cropImport([],{isMask:true,isMaskVisible:true},n=>n.id='target')
+ assert.equal(result.complete,false)
+ const [item]=result.audit.reviewItems
+ assert.equal(item.source,'source')
+ assert.equal(item.destination,'target')
+ assert.match(item.reason,/蒙版/)
+})
+
+test('measure editable single lines, bound changes and restore geometry',async()=>{
+ const ctx=importer()
+ const a={characters:'12345',width:100,height:22,runs:[{start:0,end:5,size:20}]}
+ function node(width){
+  return {characters:a.characters,relativeTransform:'original',letterSpacing:{value:0,unit:'PIXELS'},
+   getRangeAllFontNames(){return []},sizes:[20,10],
+   get width(){return width*this.sizes[0]/20+4*this.letterSpacing.value},
+   setRangeFontSize(i,j,size){this.sizes[i?1:0]=size},
+   resize(w,h){this.bounds=[w,h];this.relativeTransform='changed'}}
+ }
+ const slight=node(103)
+ assert.equal(await ctx.fitLine(a,slight),'spacing')
+ assert.ok(slight.width<=100)
+ assert.equal(slight.relativeTransform,'original')
+ assert.equal(slight.textAutoResize,'NONE')
+ assert.deepEqual(slight.bounds,[100,22])
+ const mixed=node(108)
+ assert.equal(await ctx.fitLine({...a,runs:[{start:0,end:2,size:20},{start:2,end:5,size:10}]},mixed),'size')
+ assert.equal(mixed.sizes[0],2*mixed.sizes[1])
+ assert.ok(mixed.sizes[0]>=18&&mixed.width<=100)
+ const large=node(140)
+ assert.equal(await ctx.fitLine(a,large),'review')
+ assert.equal(large.sizes[0],20)
+ for(const data of [{height:50},{characters:'12\n45'},{runs:[]}]){
+  assert.equal(await ctx.fitLine({...a,...data},{}),undefined)
+ }
+ const broken=node(103)
+ Object.defineProperty(broken,'width',{get(){throw Error('measure')}})
+ await assert.rejects(ctx.fitLine(a,broken),/measure/)
+ assert.equal(broken.relativeTransform,'original')
+ assert.deepEqual(broken.bounds,[100,22])
+})
+
+test('prefer available CJK font while retaining weight',async()=>{
+ const ctx=importer()
+ ctx.figma.loadFontAsync=async f=>{if(f.style!=='Bold')throw Error('missing')}
+ const face=await ctx.substituteFont('示例',{style:'Heavy'},{family:'Inter',style:'Regular'})
+ assert.equal(face.family,'Noto Sans SC')
+ assert.equal(face.style,'Bold')
 })

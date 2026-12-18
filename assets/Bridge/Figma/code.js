@@ -6,6 +6,54 @@ async function font(f){
  if(!fonts.has(key))fonts.set(key,figma.loadFontAsync(f).then(()=>true,()=>false))
  return fonts.get(key)
 }
+async function substituteFont(text,requested,fallback){
+ const family=/[\u3400-\u9fff\u3000-\u303f\uff00-\uffef]/.test(text)?'Noto Sans SC':'Inter'
+ const style=(requested&&requested.style||'Regular').replace('Semibold','SemiBold')
+ for(const weight of new Set([style,/bold|heavy|black/i.test(style)?'Bold':'Regular','Regular'])){
+  const candidate={family,style:weight}
+  if(await font(candidate))return candidate
+ }
+ return fallback
+}
+function singleLine(a){
+ const runs=a.runs||[],text=a.characters
+ return !!(text&&a.width>=2&&a.height>0&&!/[\r\n\u2028\u2029]/.test(text)&&runs.length&&
+  runs.every((r,i)=>r.start===(i?runs[i-1].end:0)&&r.end>r.start&&r.size>0)&&
+  runs[runs.length-1].end===text.length&&a.height<=1.35*runs.reduce((h,r)=>Math.max(h,r.line>0?r.line:r.size*1.2),0))
+}
+async function fitLine(a,n){
+ if(!singleLine(a))return
+ for(const face of n.getRangeAllFontNames(0,n.characters.length)){
+  if(!await font(face))return 'review'
+ }
+ const matrix=n.relativeTransform,w=a.width,spacing=n.letterSpacing
+ const scale=k=>{for(const r of a.runs)n.setRangeFontSize(r.start,r.end,r.size*k)}
+ try{
+  n.textAutoResize='WIDTH_AND_HEIGHT'
+  const measured=n.width
+  if(!Number.isFinite(measured)||measured<=0)return 'review'
+  if(measured<=w+.05)return
+  const ratio=(w-.15)/measured
+  if(ratio>=.94&&a.runs.length===1&&/^[\x20-\x7e\u3400-\u9fff\uff00-\uffef]+$/.test(a.characters)&&a.characters.length>1&&spacing&&typeof spacing==='object'){
+   const delta=(w-measured-.15)/(a.characters.length-1)
+   if(delta>=-.06*a.runs[0].size){
+    n.letterSpacing={unit:'PIXELS',value:delta}
+    if(n.width<=w+.05)return 'spacing'
+    n.letterSpacing=spacing
+   }
+  }
+  if(ratio>=.90&&a.runs.every(r=>r.size*ratio>=1)){
+   scale(ratio)
+   if(n.width<=w+.05)return 'size'
+   scale(1)
+  }
+  return 'review'
+ }finally{
+  n.textAutoResize='NONE'
+  n.resize(a.width,a.height)
+  n.relativeTransform=matrix
+ }
+}
 function gradientMatrix(x){
  const h=x.gradientHandlePositions
  if(x.type!=='GRADIENT_LINEAR'||!h||h.length<2){
@@ -178,7 +226,7 @@ figma.ui.onmessage=async m=>{
  const send=data=>figma.ui.postMessage(Object.assign({},data,{nonce:m.nonce}))
  if(m.inspect){
   binding=undefined
-  try{binding=await identify(m.url);send({identity:true,doc:binding.fileKey,...binding})}
+  try{binding=await identify(m.url);send({identity:true,release:'0.4.0-beta',doc:binding.fileKey,...binding})}
   catch(e){send({error:String(e)})}
   return
  }
@@ -187,7 +235,7 @@ figma.ui.onmessage=async m=>{
  if(busy)return
  busy=true
  let preview
- const audit={rotation:0,filter:0,properties:0,checked:0,text:0,svg:0,images:0,crops:0,review:0},batches=[],log=[],images=new Map(),masters=new Map(),pending=[]
+ const audit={rotation:0,filter:0,properties:0,checked:0,text:0,svg:0,images:0,crops:0,review:0,reviewItems:[],textFit:{spacing:0,size:0,review:0},fontReplacements:0},batches=[],log=[],images=new Map(),masters=new Map(),pending=[]
  let count=0,created=0,complete=false,destination,lastPage,roots=0
  try{
  let p=m.pack
@@ -205,12 +253,18 @@ figma.ui.onmessage=async m=>{
   }
   return base
  }
+ const reviews=new Map()
+ function record(a,reason){
+  const item={source:a.id,reason}
+  if(!reviews.has(a))reviews.set(a,[])
+  reviews.get(a).push(item)
+  audit.reviewItems.push(item)
+  audit.review++
+  log.push(a.name+' ['+a.id+'] '+reason)
+ }
  function checkLayer(a){
   expected++
-  function review(reason){
-   audit.review++
-   log.push(a.name+' ['+a.id+'] '+reason)
-  }
+  const review=reason=>record(a,reason)
   function inspect(items,path){
    for(const [i,x] of (items||[]).entries()){
     if(x.type!=='IMAGE')continue
@@ -305,7 +359,12 @@ figma.ui.onmessage=async m=>{
     let face=r.font
     if(face&&!(await font(face))&&face.style==='Semibold')face={family:face.family,style:'SemiBold'}
     if(face&&await font(face))attempt(()=>n.setRangeFontName(i,j,face))
-    else warn('字体替换为 Inter '+JSON.stringify(r.font))
+    else {
+     face=await substituteFont(n.characters.slice(i,j),r.font,fallback)
+     attempt(()=>n.setRangeFontName(i,j,face))
+     audit.fontReplacements++
+     warn('字体替换 '+JSON.stringify(r.font)+' → '+JSON.stringify(face))
+    }
     if(r.size)attempt(()=>n.setRangeFontSize(i,j,r.size))
     if(r.line>0)attempt(()=>n.setRangeLineHeight(i,j,{unit:'PIXELS',value:r.line}))
     if(r.fills&&r.fills.length)attempt(()=>n.setRangeFills(i,j,r.fills.map(paint)))
@@ -315,10 +374,20 @@ figma.ui.onmessage=async m=>{
   }
   if(t!=='BOOLEAN_OPERATION')attempt(()=>n.resize(Math.max(.01,a.width),Math.max(.01,a.height)))
   if(a.matrix)attempt(()=>{n.relativeTransform=a.matrix})
+  if(t==='TEXT'){
+   const method=await fitLine(a,n)
+   if(method)audit.textFit[method]++
+   if(method==='review')record(a,'单行文字无法安全适配，请检查换行或字体')
+   else if(method)warn('单行适配 '+method)
+  }
   for(const c of a.children||[]){
    await build(c,n)
   }
-  if(t==='BOOLEAN_OPERATION')attempt(()=>restoreBoolean(a,n))
+  if(t==='BOOLEAN_OPERATION')attempt(()=>{
+   restoreBoolean(a,n)
+   n.fills=(a.fills||[]).map(paint)
+   n.strokes=(a.strokes||[]).map(paint)
+  })
   if(['HORIZONTAL','VERTICAL'].includes(a.flexMode)){
    warn(m.layout?'已尝试自动布局，检查换行和尺寸':'已固定位置，原有自动布局')
    if(m.layout)attempt(()=>{
@@ -365,6 +434,7 @@ figma.ui.onmessage=async m=>{
   }catch(e){if(copy&&!copy.removed)copy.remove();log.push(a.name+' 关联失败 '+e)}
  }
  function verify(a,n){
+  if(n&&reviews.has(a))for(const item of reviews.get(a))item.destination=n.id
   const fail=reason=>{throw Error(a.name+' ['+a.id+'] Figma ['+(n&&n.id||'未创建')+'] '+reason)}
   if(!n||n.name!==a.name)fail('缺失或顺序变化')
   for(const k of ['width','height']){

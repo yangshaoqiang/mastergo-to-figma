@@ -10,9 +10,13 @@ const plugins=['MasterGo','Figma'].map(app=>{
  const code=read(m.main),ui=read(m.ui)
  new vm.Script(code)
  const script=ui.match(/<script>([\s\S]+?)<\/script>/)
- if(!script||!ui.includes('id="connect"')||!ui.includes('v:3,quality:3,'))throw Error(app+' 配对界面版本异常')
+ if(!script||!ui.includes('id="connect"')||!ui.includes('v:3,quality:4,'))throw Error(app+' 配对界面版本异常')
  new vm.Script(script[1])
+ const release='0.4.0-beta'
+ if(!code.includes("release:'"+release+"'")||!ui.includes('Bridge OSS '+release))throw Error(app+' 入口与面板版本不一致')
  const digest=createHash('sha256').update(raw).update(code).update(ui).digest('hex').slice(0,12)
- return {app,name:m.name,manifest,digest,registration:'unchecked'}
+ return {app,name:m.name,release,manifest,digest,resources:'ready',registration:'unchecked',
+  menu:app==='MasterGo'?'拼图 → 开发插件 → 创建/添加插件 → manifest.json':'Plugins → Development → Import plugin from manifest',
+  diagnostic:'node scripts/bridge.cjs doctor DIR'}
 })
 console.log(JSON.stringify(plugins,null,2))

@@ -1,8 +1,16 @@
 # MasterGo → Figma
 
-[中文](README.md) · MIT · v0.3.3-beta
+[中文](README.md) · MIT · v0.4.0-beta
 
 Rebuild supported design layers on new Figma pages. Text stays editable, image fills can be replaced and supported shapes remain vectors. Unsupported content is reported. This independent project is unaffiliated with either product.
+
+## 0.4 diagnostics and text fitting
+
+Run `node scripts/setup.cjs` for local resource checks and manifest paths. Verify registration in the client and check both panels for Bridge OSS 0.4.0-beta. Preserve client-generated IDs. If MasterGo reports `table index is out of bounds` before opening the panel, confirm synchronization and obtain permission before refreshing only the current design tab once.
+
+Run `node scripts/bridge.cjs doctor DIR` for service heartbeat age (updated every 10 seconds), previous authenticated requests per file and in-flight batches. Null means unknown. Old handshakes cannot establish current connectivity. Long batches may be quiet. Never replay writes based on silence alone.
+
+Likely single lines are measured in Figma. Simple text can receive tighter spacing, then proportional font reduction up to 10% if needed. Explicit line breaks are skipped. Missing fonts use Noto Sans SC or Inter when available. Check audit.textFit, fontReplacements and reviewItems for uncertain lines, visible masks and crop issues, with source and available destination IDs. Verify visually.
 
 ## Try the plugins
 
@@ -26,7 +34,7 @@ Setup checks local resources only. The server binds to 127.0.0.1 on port 38471. 
 
 Check progress in another terminal with `node scripts/bridge.cjs status ../my-job`. Close plugins and stop the server with Ctrl+C before resolving issues. Resume with serve and fresh pairing codes. Interrupted imports require review. Use `node scripts/bridge.cjs resolve ../my-job 0 retry 0` for page index 0 in file index 0 only after confirming no writes. Use empty for confirmed empty source pages and done after manually completing and verifying an entire interrupted page. Partial writes are never rolled back automatically.
 
-Update both plugins and the server together. Keep old jobs with their original tools. Try one complex board first. Version 0.3 checks dimensions, transforms, paints, masks and effects. Filtered SVG fallback is blocked when bounds cannot be trusted. Batch jobs sample the largest visible top-level frame per batch or the largest visible non-slice root. The source PNG stays in the private package. The destination PNG is compared in memory. A pixel differs if any premultiplied channel or alpha differs by more than 40/255 at 256 × 256. Over 8% changed pixels or a target preview failure pauses further writes to that file. Overlapping 16 × 16 windows (stride 8) also pause writes above 30% difference. Check audit.visual.local for the worst region and audit.sampleNode for the Figma root ID. Source export failures mark the page failed. Manual imports and batches without visible roots skip visual sampling. Small changes and unsampled layers can escape detection.
+Update both plugins and the server together. Keep old jobs with their original tools. Try one complex board first. The importer checks dimensions, transforms, paints, masks and effects. Filtered SVG fallback is blocked when bounds cannot be trusted. Batch jobs sample the largest visible top-level frame per batch or the largest visible non-slice root. The source PNG stays in the private package. The destination PNG is compared in memory. A pixel differs if any premultiplied channel or alpha differs by more than 40/255 at 256 × 256. Over 8% changed pixels or a target preview failure pauses further writes to that file. Overlapping 16 × 16 windows (stride 8) also pause writes above 30% difference. Check audit.visual.local for the worst region and audit.sampleNode for the Figma root ID. Source export failures mark the page failed. Manual imports and batches without visible roots skip visual sampling. Small changes and unsampled layers can escape detection.
 
 For a single-board rebuild, choose one trusted .mg.json in the Figma plugin and enter a unique source root ID from pages[].nodes[].id in the optional repair field. A fresh page is created without merging edits from the previous import. Blank imports the whole package. Inspect the result manually. Supported solid single-path exports recover native shadows or blur and remove duplicate rotation. Nested Boolean positions are corrected and checked. Unknown filters and missing paths require review or a fresh export.
 

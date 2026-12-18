@@ -1,7 +1,7 @@
 <!doctype html><meta charset="utf-8"><style>
 body{font:14px/1.6 system-ui;color:#182f36;margin:24px}button,select,a{display:block;box-sizing:border-box;width:100%;padding:11px;border:1px solid #ddd;border-radius:8px;margin:14px 0;font:inherit}button,a{background:#006d63;color:white;cursor:pointer;text-align:center}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 monospace}button:disabled{opacity:.5}
 </style>
-<pre id="log"></pre><details open><summary>AI 批量迁移 · 连接本机</summary>
+<pre id="log"></pre><details open><summary>Bridge OSS 0.4.0-beta · 连接本机</summary>
  <label>确认当前文件，粘贴当前画板的 Figma 链接<input id="target" type="url" style="width:100%"></label>
  <label><input type="checkbox" id="confirmed">我已核对当前文件与链接一致（不同文件可有相同节点 ID）</label>
  <input id="key"  type="password" placeholder="粘贴本端配对码"><button id="connect">连接并处理队列</button>
@@ -51,12 +51,12 @@ const nonce=crypto.getRandomValues(new Uint32Array(4)).join('-')
 const role='fg'
 let session,identity,active=null
 function halt(err){
- $('log').textContent=String(err)+'。请检查服务和任务状态，重新打开插件配对。'
+ $('log').textContent=String(err)+'。请运行 doctor 检查连接和版本。写入中断时先核实目标页。'
 }
 async function rpc(body){
  const rid=crypto.getRandomValues(new Uint32Array(4)).join("-");body={...body,rid}
- let payload=JSON.stringify({...identity,v:3,quality:3,session,...body})
- if(body.pack&&new Blob([payload]).size>255*1024*1024)payload=JSON.stringify({...identity,v:3,quality:3,session,rid,action:'result',i:body.i,part:body.part,error:'包过大，请降低 limit 或拆分选区'})
+ let payload=JSON.stringify({...identity,v:3,quality:4,session,...body})
+ if(body.pack&&new Blob([payload]).size>255*1024*1024)payload=JSON.stringify({...identity,v:3,quality:4,session,rid,action:'result',i:body.i,part:body.part,error:'包过大，请降低 limit 或拆分选区'})
  for(let attempt=0;;attempt++){
  let response,reply
  const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),90000)
@@ -154,7 +154,9 @@ onmessage=async e=>{
  if(!session)return manual(e)
  const m=e.data.pluginMessage||e.data
  if(m.error&&!identity){session=null;$('go').disabled=$('connect').disabled=$('key').disabled=false;$('log').textContent=m.error;return}
- if(m.identity&&!identity){identity={doc:m.doc,fileKey:m.fileKey,nodeId:m.nodeId,verifiedKey:m.verifiedKey};return poll()}
+ if(m.identity&&!identity){
+  if(m.release!=='0.4.0-beta')return halt('插件入口与面板版本不一致，请同时更新 code.js 和 ui.html')
+  identity={release:m.release,doc:m.doc,fileKey:m.fileKey,nodeId:m.nodeId,verifiedKey:m.verifiedKey};return poll()}
  if(m.status){$('log').textContent=m.status;return}
  if(active===null||!(m.pack||m.done||m.error))return
  const {i,part,pack}=active;active=null

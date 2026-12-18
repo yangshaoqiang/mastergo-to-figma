@@ -3,7 +3,7 @@ const fs=require('node:fs'), http=require('node:http'), crypto=require('node:cry
 process.umask(0o077)
 const [cmd,dir,source,target,...ids]=process.argv.slice(2)
 function check(ok,msg){if(!ok)throw Error(msg)}
-check(dir,'node scripts/bridge.cjs batch DIR PLAN | serve DIR | status DIR | resolve DIR INDEX done|retry|empty FILE_INDEX')
+check(dir,'node scripts/bridge.cjs batch DIR PLAN | serve DIR | status DIR | doctor DIR | resolve DIR INDEX done|retry|empty FILE_INDEX')
 const file=name=>path.join(dir,name)
 const read=name=>JSON.parse(fs.readFileSync(file(name),'utf8'))
 function save(name,value){
@@ -32,9 +32,21 @@ if(cmd==='batch'){
   return {k,source:src,target:key[1],nodeId,paths:f.paths||{},limit,all,pages:all?[]:[...new Set(f.pages)].map(page)}
  })
  for(const key of ['source','target'])check(new Set(jobs.map(j=>j[key])).size===jobs.length,'重复来源或目标名，请核对清单')
- fs.mkdirSync(dir);save(job,{version:6,jobs});process.exit()
+ fs.mkdirSync(dir);save(job,{version:7,jobs});process.exit()
 }
 const data=read(job)
+if(cmd==='doctor'){
+ const live=fs.existsSync(file('activity.json'))?read('activity.json'):{}
+ const age=when=>when?Math.max(0,Math.floor((Date.now()-when)/1000)):null
+ const jobs=data.jobs.map(j=>({file:j.k,plugins:['mg','fg'].map(role=>{
+  const seen=live.clients?.[role+j.k]
+  return {app:role==='mg'?'MasterGo':'Figma',release:seen?.release||null,
+   handshake:seen?'observed':'unknown',lastRequestSecondsAgo:age(seen?.time),
+   inFlight:j.pages.some(p=>p.state===(role==='mg'?'exporting':'importing'))}
+ })}))
+ console.log(JSON.stringify({expected:'0.4.0-beta',heartbeatSecondsAgo:age(live.time),jobs},null,2))
+ process.exit()
+}
 if(cmd==='status'){
  for(const j of data.jobs){
   console.log('File',j.k,'Pages',j.pages.length)
@@ -42,7 +54,7 @@ if(cmd==='status'){
  }
  process.exit()
 }
-check(data.version===6,'旧任务请用原版本核实进度')
+check(data.version===7,'旧任务请用原版本核实进度')
 if(cmd==='resolve'){
  const j=data.jobs[Number(ids[0]||0)],p=j?.pages[Number(source)]
  check(p&&['importing','review','failed'].includes(p.state)&&['done','retry','empty'].includes(target),'请核实异常页和文件序号')
@@ -59,14 +71,18 @@ if(cmd==='resolve'){
 check(cmd==='serve','未知操作')
 const keys={mg:crypto.randomBytes(16).toString('hex'),fg:crypto.randomBytes(16).toString('hex')}
 const sessions={},receipts=new Map()
+const clients={}
+function heartbeat(){save('activity.json',{time:Date.now(),clients})}
 function next(role,b){
- check(b.v===3&&b.quality===3,'请更新两端插件至 0.3.3-beta')
+ check(b.v===3&&b.quality===4&&b.release==='0.4.0-beta','请更新两端插件至 0.4.0-beta')
  const mg=role==='mg',j=data.jobs.find(x=>b.doc===(mg?x.source:x.target))
  check(j,'文件不在清单')
  if(!mg)check(j.target===b.fileKey&&b.nodeId===j.nodeId,'目标文件或节点不匹配')
  const slot=role+j.k
  check(typeof b.session==='string'&&b.session.length>5&&(!sessions[slot]||sessions[slot]===b.session),'连接无效或已有连接')
  sessions[slot]=b.session
+ clients[slot]={release:b.release,time:Date.now()}
+ heartbeat()
  const name=(i,c)=>j.k+'-'+i+'-'+c
  if(b.action==='poll'){
   if(mg&&j.all&&!j.pages.length){
@@ -154,5 +170,7 @@ const server=http.createServer(async(req,res)=>{
 server.listen(port,host,()=>{
  for(const j of data.jobs)for(const p of j.pages){if(p.state==='exporting')p.state='pending';if(p.state==='importing'){p.state='review';p.error='上次写入中断，核对目标后再处理'}}
  save(job,data)
+ heartbeat()
+ setInterval(heartbeat,10000).unref()
  console.log('MasterGo',keys.mg,'\nFigma',keys.fg,'\nCtrl+C 停止服务')
 })
