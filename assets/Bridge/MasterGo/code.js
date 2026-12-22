@@ -13,7 +13,7 @@ function encode(bytes){
 mg.ui.onmessage=async event=>{
  const m=event.pluginMessage||event
  const send=data=>mg.ui.postMessage({...data,nonce:m.nonce})
- if(m.inspect){try{send({identity:true,release:'0.5.0-beta',doc:String(mg.documentId),ids:mg.document.children.map(p=>p.id)})}catch(err){send({error:String(err)})};return}
+ if(m.inspect){try{send({identity:true,release:'0.6.0-beta',doc:String(mg.documentId),ids:mg.document.children.map(p=>p.id)})}catch(err){send({error:String(err)})};return}
  if(m.expected&&String(mg.documentId)!==m.expected){send({error:'源文件变化'});return}
  if(!m.scope){send({status:'消息字段 '+Object.keys(m).join(',')});return};if(busy)return
  busy=true
@@ -113,7 +113,18 @@ mg.ui.onmessage=async event=>{
   return a
  }
  for(const p of pages){
-  const nodes=m.scope==='selection'?p.selection:p.children
+  let nodes=m.scope==='selection'?p.selection:p.children
+  if(m.layerId!=null){
+   if(m.scope!=='id'||!/^\d+:\d+$/.test(m.layerId))throw Error('无效图层 ID')
+   const stack=Array.from(p.children)
+   nodes=[]
+   while(stack.length){
+    const n=stack.pop()
+    if(n.id===m.layerId)nodes.push(n)
+    else if(n.children)for(const child of n.children)stack.push(child)
+   }
+   if(nodes.length!==1)throw Error('指定页面未唯一匹配图层，请确认页面已加载')
+  }
   if(!nodes.length&&m.scope==='selection')throw Error('请先选中画板')
   const page={name:p.name,id:p.id,nodes:[]}
   if(m.limit)page.order=nodes.map(n=>n.id)

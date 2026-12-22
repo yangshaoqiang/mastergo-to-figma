@@ -1,10 +1,26 @@
 # MasterGo → Figma
 
-[中文](README.md) · MIT · v0.5.0-beta
+[中文](README.md) · MIT · v0.6.0-beta
 
 Rebuild supported design layers on new Figma pages or the current empty page. Text stays editable, image fills can be replaced and supported shapes remain vectors. Unsupported content is reported. This independent project is unaffiliated with either product.
 
-## 0.5 offline import into an empty page
+## Direct import into the current empty page
+
+Use Node.js 18+ and matching 0.6.0-beta plugins. Substitute your URLs and a new private job directory outside the repository.
+
+```sh
+node scripts/setup.cjs
+node scripts/bridge.cjs direct ../direct-job 'https://mastergo.com/goto/demo?file=123456789&page_id=2:003&layer_id=5:001' 'https://www.figma.com/design/DemoKey/Demo?node-id=1-2'
+node scripts/bridge.cjs serve ../direct-job
+```
+
+Open both files and pair each plugin. Open the target page, paste its URL, select 在线写入链接指定的当前空白页 and confirm the file manually when the key is unavailable. Leave this unchecked for batch jobs. A layer_id selects only that subtree and fails closed if missing. Omit it for the whole page. Keep leading zeros. Large transfers use gzip when available.
+
+Use `node scripts/bridge.cjs status ../direct-job` to check progress. Restart serve with the same directory and pair again. Interrupted exports resume. Uncertain writes pause for review. Later batches check top-level IDs and order. Avoid editing the target during import as IDs cannot reveal internal changes.
+
+Before connecting or previewing offline, optionally enter a missing font map such as `{"Source":"Replacement"}`. Check substitutions and audit.aligned for editable boolean icons repositioned to compensate for small uniform operand offsets. Online sampling covers at most one visible root per batch.
+
+## Offline import into an empty page
 
 Export the current page or paste a MasterGo page URL in the page ID field. Save the .mg.json package. In Figma, open the intended empty page, choose the package and select the second destination option. Paste the page URL and click 预览迁移 to preview. Check the file and page names yourself, since the file key may be unavailable. Confirm and click 开始导入. Only one single-page package is accepted in this mode. Frame links, nonempty pages and changed targets are rejected. The page name stays intact. Use new pages for multiple packages or single-board repairs.
 
@@ -12,7 +28,7 @@ No pairing, Node or desktop automation is needed offline. Use manifest.json only
 
 ## Diagnostics and text fitting
 
-Run `node scripts/setup.cjs` for local resource checks and manifest paths. Verify registration in the client and check both panels for Bridge OSS 0.5.0-beta. Preserve client-generated IDs. If MasterGo reports `table index is out of bounds` before opening the panel, confirm synchronization and obtain permission before refreshing only the current design tab once.
+Run `node scripts/setup.cjs` for local resource checks and manifest paths. Verify registration in the client and check both panels for Bridge OSS 0.6.0-beta. Preserve client-generated IDs. If MasterGo reports `table index is out of bounds` before opening the panel, confirm synchronization and obtain permission before refreshing only the current design tab once.
 
 Run `node scripts/bridge.cjs doctor DIR` for service heartbeat age (updated every 10 seconds), previous authenticated requests per file and in-flight batches. Null means unknown. Old handshakes cannot establish current connectivity. Long batches may be quiet. Never replay writes based on silence alone.
 

@@ -36,21 +36,54 @@ test('Figma checks the link and imports native layers in a simulated editor',asy
  assert.equal(reply.audit.text,2)
  assert.equal(reply.audit.images,1)
  assert.equal(pages[0].children[1].type,'FRAME')
+ const rect=figma.createRectangle
+ let index=0
+ figma.createRectangle=()=>{
+  const n=rect()
+  if(++index<3)n.resize=(width,height)=>Object.assign(n,{width:width+5,height})
+  return n
+ }
+ const pack=structuredClone({...sample,pages:[sample.pages[1]],count:3})
+ pack.pages[0].nodes=['a','b','c'].map(id=>({...pack.pages[0].nodes[0],id}))
+ await send({pack})
+ assert.equal(reply.complete,false)
+ assert.equal(reply.audit.checked,3)
+ assert.equal(reply.audit.properties,3)
+ assert.equal(reply.audit.review,2)
 })
 
 test('queue authentication, replay, batching, recovery and review',{timeout:15000},async t=>{
  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-test-'))
- const dir=path.join(tmp,'queue')
+ let dir=path.join(tmp,'queue')
  const cli=path.join(__dirname,'../scripts/bridge.cjs')
  const run=(cmd,...args)=>execFileSync(process.execPath,[cli,cmd,dir,...args],{stdio:'pipe'})
  run('batch',path.join(__dirname,'../examples/plan.example.json'))
  const state=()=>JSON.parse(fs.readFileSync(path.join(dir,'job.json'))).jobs[0].pages
  let child,keys
+ // In restricted environments exercise the same HTTP handler without a socket.
+ const memory=process.env.BRIDGE_TEST_TRANSPORT==='memory'
+ let handler
+ async function transport(url,options){
+  if(!memory)return fetch(url,options)
+  const headers=new Headers(),address=new URL(url)
+  let result
+  await handler({headers:{host:address.host,authorization:options.headers.Authorization,'accept-encoding':'gzip'},
+   method:options.method,url:address.pathname,async *[Symbol.asyncIterator](){yield options.body}},
+   {setHeader:(k,v)=>headers.set(k,v),end:out=>{result=out}})
+  if(headers.get('content-encoding')==='gzip')result=require('node:zlib').gunzipSync(result)
+  return {headers,json:()=>JSON.parse(result)}
+ }
  async function stop(){
   if(child&&child.exitCode===null&&!child.signalCode){const end=once(child,'exit');child.kill();await end}
  }
  t.after(async()=>{await stop();fs.rmSync(tmp,{recursive:true,force:true})})
  async function start(){
+  if(memory){
+   vm.runInNewContext(fs.readFileSync(cli,'utf8'),{Buffer,URL,process:{argv:['node',cli,'serve',dir],umask(){}},
+    setInterval:()=>({unref(){}}),console:{log:(label,mg,label2,fg)=>{if(label==='MasterGo')keys={mg,fg}}},
+    require:id=>id==='node:http'?{createServer(fn){handler=fn;return {listen(port,host,ready){ready()}}}}:require(id)})
+   return
+  }
   child=spawn(process.execPath,[cli,'serve',dir])
   let err=''
   child.stderr.on('data',b=>err+=b)
@@ -62,8 +95,9 @@ test('queue authentication, replay, batching, recovery and review',{timeout:1500
  let serial=1000000
  async function rpc(role,body={},key=keys[role]){
   const identity=role==='mg'?{doc:plan[0].source,ids:['1:1','1:2','1:3']}:{doc:'DemoKey',fileKey:'DemoKey',nodeId:'1:2'}
-  const r=await fetch('http://127.0.0.1:38471/'+role,{method:'POST',headers:{Authorization:'Bearer '+key},
-   body:JSON.stringify({...identity,v:3,quality:4,release:'0.5.0-beta',action:'poll',session:'test-session',rid:String(++serial),...body})})
+  const r=await transport('http://127.0.0.1:38471/'+role,{method:'POST',headers:{Authorization:'Bearer '+key},
+   body:require('node:zlib').gzipSync(JSON.stringify({...identity,v:3,quality:4,release:'0.6.0-beta',action:'poll',session:'test-session',rid:String(++serial),...body}))})
+  if(body.expectGzip)assert.equal(r.headers.get('content-encoding'),'gzip')
   return r.json()
  }
  assert.ok((await rpc('mg',{},'bad')).error)
@@ -111,6 +145,27 @@ test('queue authentication, replay, batching, recovery and review',{timeout:1500
  assert.throws(()=>run('resolve','0','retry','0'))
  run('resolve','1','retry','0')
  assert.equal(state()[1].state,'pending')
+ dir=path.join(tmp,'direct')
+ const link='https://mastergo.com/goto/demo?file='+plan[0].source+'&page_id=2:003&layer_id=5:001'
+ assert.throws(()=>run('direct',link+'&layer_id=2:3',plan[0].target))
+ assert.throws(()=>run('direct',link,plan[0].target+'&node-id=2-3'))
+ run('direct',link,plan[0].target)
+ await start()
+ assert.ok((await rpc('fg')).error)
+ assert.equal((await rpc('mg')).layerId,'5:001')
+ await stop()
+ await start()
+ assert.equal((await rpc('mg')).pageId,'2:003')
+ const batch=pack('2:003',['5:001'])
+ batch.pages[0].order=['5:001']
+ batch.pages[0].name='X'.repeat(40000)
+ await rpc('mg',{action:'result',i:0,part:0,pack:batch})
+ const job=await rpc('fg',{direct:true,expectGzip:true})
+ assert.deepEqual(job.priorIds,[])
+ assert.equal(job.pack.pages[0].nodes[0].id,'5:001')
+ await rpc('fg',{direct:true,action:'result',i:0,part:0,done:true,log:[],audit:{checked:1,properties:1,visual:{status:'pass'}},count:1,roots:1,rootIds:['9:1'],destination:'1:2',complete:true})
+ assert.equal(state()[0].state,'done')
+ assert.deepEqual(state()[0].rootIds,['9:1'])
 })
 
 test('MasterGo verifies the document, waits for a stable page and exports a batch',async()=>{
@@ -140,6 +195,14 @@ test('MasterGo verifies the document, waits for a stable page and exports a batc
  assert.equal(layer.fills[1].imageTransform,undefined)
  assert.equal(layer.fills[0].key,layer.fills[1].key)
  assert.equal(reply.pack.pages[0].nodes[0].id,'1:3')
+ const child={...page.children[0],id:'2:001',absoluteTransform:[[1,0,11],[0,1,7]]}
+ page.children[0].children=[child]
+ await send({...request,tick:2,last:1,layerId:child.id})
+ assert.deepEqual([...reply.pack.pages[0].order],[child.id])
+ assert.deepEqual(reply.pack.pages[0].nodes[0].matrix,child.absoluteTransform)
+ await send({...request,tick:2,last:1,layerId:'2:999'})
+ assert.ok(reply.error)
+ assert.ok(!reply.pack)
 })
 
 test('reject padded filters before writes and check gradients after writes',async()=>{
@@ -480,6 +543,7 @@ test('offline target is rechecked after preview and preserves name and editable 
  page.name='Renamed'
  assert.equal((await write()).complete,false)
  page.name='Target'
+ figma.root.name='Document'
  assert.equal(page.children.length,0)
  const result=await write()
  assert.equal(result.complete,true,JSON.stringify(result))
@@ -497,20 +561,65 @@ test('panels recover before assignment and preserve MasterGo page ID strings',as
   const html=fs.readFileSync(path.join(__dirname,'../assets/Bridge/'+app+'/ui.html'),'utf8')
   const ctx={document:{getElementById:id=>fields[id]||(fields[id]={value:'',checked:true})},
    parent:{postMessage:m=>messages.push(m.pluginMessage)},crypto:require('node:crypto').webcrypto,
-   AbortController,setTimeout,clearTimeout,fetch:async()=>{throw Error('offline')}}
+   URL,AbortController,setTimeout,clearTimeout,fetch:async()=>{throw Error('offline')}}
   vm.runInNewContext(html.match(/<script>([\s\S]+?)<\/script>/)[1],ctx)
   ctx.document.getElementById('key').value='test'
   fields.connect.onclick()
   const {nonce}=messages.pop()
-  await ctx.onmessage({data:{pluginMessage:{nonce,identity:true,release:'0.5.0-beta'}}})
+  await ctx.onmessage({data:{pluginMessage:{nonce,identity:true,release:'0.6.0-beta'}}})
   assert.equal(fields.go.disabled,false)
   assert.match(fields.log.textContent,/离线迁移/)
   if(app==='MasterGo'){
    fields.scope.value='id'
-   ctx.document.getElementById('pageId').value='https://mastergo.com/goto/demo?page_id=2%3A003&file=123'
+   ctx.document.getElementById('pageId').value='https://mastergo.com/goto/demo?page_id=2%3A003&file=123&layer_id=1%3A004'
    fields.go.onclick()
    assert.equal(messages[0].pageId,'2:003')
    assert.equal(messages[0].expected,'123')
+   assert.equal(messages[0].layerId,'1:004')
   }
  }
+})
+
+test('rotated boolean accepts only a bounded common drift',()=>{
+ const {commonShift}=importer()
+ const matrix=[[0,-1,7],[1,0,9]]
+ const children=['a','b'].map(name=>({name,matrix:[[1,0,0],[0,1,0]]}))
+ const source={matrix,children}
+ const actual={relativeTransform:matrix,children:children.map(({name})=>({name,relativeTransform:[[1,0,2],[0,1,-1]]}))}
+ assert.equal(JSON.stringify(commonShift(source,actual).matrix),'[[0,-1,6],[1,0,7]]')
+ actual.children[1].relativeTransform[0][2]=2.1
+ assert.equal(commonShift(source,actual),undefined)
+ for(const n of actual.children)n.relativeTransform[0][2]=4
+ assert.equal(commonShift(source,actual),undefined)
+})
+test('font mapping retains available weight and rejects malformed entries',async()=>{
+ const ctx=importer()
+ ctx.figma.loadFontAsync=async f=>{if(f.style!=='Bold')throw Error()}
+ assert.equal((await ctx.mappedFont(ctx.parseFonts('{"A":"B"}'),{family:'A',style:'Heavy'})).style,'Bold')
+ assert.throws(()=>ctx.parseFonts('{"A":1}'))
+})
+
+test('direct writes require empty page then unchanged top-level IDs',async()=>{
+ const {figma}=importer()
+ let reply,seq=0
+ const page={id:'1:2',type:'PAGE',name:'Target',children:[],async loadAsync(){},appendChild(n){this.children.push(n)}}
+ Object.assign(figma,{currentPage:page,fileKey:'DemoKey',root:{name:'Document'},async getNodeByIdAsync(){return page},
+  async loadFontAsync(){},base64Decode:atob,base64Encode:btoa,createImage(){return {hash:'example'}},
+  createRectangle(){return {id:'3:'+ ++seq,type:'RECTANGLE',visible:true,opacity:1,async exportAsync(){return 'png'},
+   resize(width,height){Object.assign(this,{width,height})}}}})
+ figma.ui.postMessage=m=>reply=m
+ const send=figma.ui.onmessage
+ await send({inspect:true,url:plan[0].target,direct:true})
+ assert.ok(reply.identity)
+ const pack=structuredClone({...sample,pages:[sample.pages[1]],count:1})
+ pack.pages[0].preview={index:0,scale:1}
+ const write=async (part,priorIds)=>{await send({direct:true,expected:'DemoKey',pack:structuredClone(pack),part,
+  destination:part?page.id:undefined,previous:part,priorIds});return reply}
+ const first=await write(0,[])
+ assert.equal(first.complete,true,JSON.stringify(first))
+ assert.equal((await write(0,[])).complete,false)
+ assert.equal((await write(1,['3:5'])).complete,false)
+ assert.equal((await write(1,first.rootIds)).complete,true)
+ assert.equal((await write(2,['3:2','3:1'])).complete,false)
+ assert.equal(page.children.length,2)
 })

@@ -6,6 +6,18 @@ async function font(f){
  if(!fonts.has(key))fonts.set(key,figma.loadFontAsync(f).then(()=>true,()=>false))
  return fonts.get(key)
 }
+function parseFonts(raw){
+ const map=JSON.parse(raw||'{}')
+ if(!map||typeof map!=='object'||Array.isArray(map)||Object.keys(map).some(k=>!k.trim()||typeof map[k]!=='string'||!map[k].trim()))throw Error('字体映射应为字体名称到名称的 JSON 对象')
+ return map
+}
+async function mappedFont(map,f){
+ if(!f||!Object.prototype.hasOwnProperty.call(map,f.family))return
+ for(const style of new Set([f.style,/bold|heavy|black/i.test(f.style)?'Bold':'Regular','Regular'])){
+  const candidate={family:map[f.family],style}
+  if(await font(candidate))return candidate
+ }
+}
 async function substituteFont(text,requested,fallback){
  const family=/[\u3400-\u9fff\u3000-\u303f\uff00-\uffef]/.test(text)?'Noto Sans SC':'Inter'
  const style=(requested&&requested.style||'Regular').replace('Semibold','SemiBold')
@@ -186,6 +198,23 @@ function localMatrix(n){
  if(Math.abs(det)<1e-9)throw Error('布尔父层变换不可逆')
  return [[d,-b],[-c,a]].map(([i,j])=>[(i*u+j*w)/det,(i*v+j*z)/det,(i*(h-x)+j*(k-y))/det])
 }
+// Some editors include invisible operand bounds. Only compensate a common
+// translation, preserving every operand and the parent's linear transform.
+function commonShift(a,n){
+ const kids=a.children||[]
+ if(!a.matrix||kids.length<2||kids.length!==n.children.length||!matches(a.matrix,localMatrix(n)))return
+ let shift
+ for(let i=0;i<kids.length;i++){
+  const c=kids[i],child=n.children[i],m=localMatrix(child)
+  if(!c.matrix||!m||c.name!==child.name||c.type==='BOOLEAN_OPERATION')return
+  const delta=m.map((row,k)=>row[2]-c.matrix[k][2])
+  if(!m.every((row,k)=>matches(row.slice(0,2),c.matrix[k].slice(0,2)))||
+     delta.some((x,k)=>!Number.isFinite(x)||Math.abs(x)>3||(shift&&Math.abs(x-shift[k])>.005)))return
+  if(!shift)shift=delta
+ }
+ if(shift.every(x=>Math.abs(x)<.01))return
+ return {shift,matrix:a.matrix.map(([u,v,t])=>[u,v,t-u*shift[0]-v*shift[1]])}
+}
 function restoreBoolean(a,n,checking=false){
  // Child creation can move the boolean's local origin. Keep the first operand
  // as a moving anchor, then position the completed operation in its parent.
@@ -203,6 +232,8 @@ let binding
 async function identify(url){
  const match=/^https:\/\/(?:www\.)?figma\.com\/(?:design|file)\/([a-zA-Z0-9]+)(?:[/?#]|$)/.exec(url)
  if(!match)throw Error('请粘贴当前文件的 Figma 设计链接')
+ url=url.split('#')[0]
+ if((url.match(/[?&]node-id=/gi)||[]).length!==1)throw Error('需要唯一目标节点')
  const node=/[?&]node-id=(\d+)(?:-|:|%3A)(\d+)(?:[&#]|$)/i.exec(url)
  const nodeId=node&&node[1]+':'+node[2]
  let key
@@ -242,20 +273,30 @@ figma.ui.onmessage=async m=>{
  }
  if(m.inspect){
   binding=undefined
-  try{binding=await identify(m.url);send({identity:true,release:'0.5.0-beta',doc:binding.fileKey,...binding})}
-  catch(e){send({error:String(e)})}
+  try{parseFonts(m.fontMap);binding=await identify(m.url)
+   binding.direct=!!m.direct
+   if(binding.direct){
+    binding.file=figma.root.name
+    const page=await figma.getNodeByIdAsync(binding.nodeId)
+    if(page.type!=='PAGE'||page.id!==figma.currentPage.id)throw Error('请先打开指定页面')
+    binding.pageName=page.name
+   }
+   send({identity:true,release:'0.6.0-beta',doc:binding.fileKey,...binding})}
+  catch(e){binding=undefined;send({error:String(e)})}
   return
  }
- if(m.expected&&(!binding||binding.fileKey!==m.expected)){send({done:true,summary:'文件变化',log:['停止写入']});return}
+ if(m.expected&&(!binding||binding.fileKey!==m.expected||!!binding.direct!==!!m.direct)){send({done:true,summary:'文件变化',log:['停止写入']});return}
  if(!m.expected&&(m.destination||m.part))return
  if(busy)return
  busy=true
- let preview
+ let preview,rootIds
  const audit={rotation:0,filter:0,properties:0,checked:0,text:0,svg:0,images:0,crops:0,review:0,reviewItems:[],textFit:{spacing:0,size:0,review:0},fontReplacements:0},batches=[],log=[],images=new Map(),masters=new Map(),pending=[]
  let count=0,created=0,complete=false,destination,lastPage,roots=0
  try{
+ const fontMap=parseFonts(m.fontMap)
  let p=m.pack
  if(!p||p.version!=='mg-bridge-1'||!Array.isArray(p.pages))throw Error('不支持的迁移包')
+ if(m.direct&&(!m.expected||m.inPlace||m.board||p.pages.length!==1))throw Error('在线页面任务无效')
  if(m.inPlace&&(m.expected||m.board||m.destination||p.pages.length!==1||!m.confirmed))throw Error('原位导入仅支持确认后的单页离线包')
  if(m.board){
   if(m.expected||m.destination||m.part)throw Error('仅手动模式支持单画板修复')
@@ -384,7 +425,7 @@ figma.ui.onmessage=async m=>{
     if(face&&!(await font(face))&&face.style==='Semibold')face={family:face.family,style:'SemiBold'}
     if(face&&await font(face))attempt(()=>n.setRangeFontName(i,j,face))
     else {
-     face=await substituteFont(n.characters.slice(i,j),r.font,fallback)
+     face=await mappedFont(fontMap,r.font)||await substituteFont(n.characters.slice(i,j),r.font,fallback)
      attempt(()=>n.setRangeFontName(i,j,face))
      audit.fontReplacements++
      warn('字体替换 '+JSON.stringify(r.font)+' → '+JSON.stringify(face))
@@ -426,9 +467,25 @@ figma.ui.onmessage=async m=>{
  for(const page of p.pages){
   const title=p.name+' / '+page.name
   if(m.expected&&!m.part&&m.destination)throw Error('首批不能覆盖已有页面')
+  if(m.direct){
+   const dest=await figma.getNodeByIdAsync(binding.nodeId)
+   if(!dest||dest.type!=='PAGE')throw Error('未找到指定页面')
+   await dest.loadAsync()
+   let key
+   try{key=figma.fileKey}catch(e){}
+   if(key?key!==binding.fileKey:binding.verifiedKey||figma.root.name!==binding.file)throw Error('目标文件变化')
+   if(dest.id!==figma.currentPage.id||dest.name!==binding.pageName||(m.part&&dest.id!==m.destination))throw Error('目标页面变化')
+   const prior=m.priorIds
+   if(!Array.isArray(prior)||prior.length!==m.previous||(!m.part&&prior.length)||dest.children.length!==prior.length||
+    dest.children.some((n,i)=>n.id!==prior[i]))throw Error('目标页非空或续批图层变化')
+   created++;lastPage=dest;destination=dest.id
+   batches.push({dest,page,start:prior.length})
+   for(const a of page.nodes)await build(a,dest)
+   continue
+  }
   if(m.inPlace){
    const {page:dest,link}=await emptyTarget(m.url)
-   if(dest.name!==m.inPlace.name||figma.root.name!==m.inPlace.file||link.nodeId!==m.inPlace.nodeId||link.fileKey!==m.inPlace.fileKey)throw Error('目标已变化，请重新预览')
+   if(dest.name!==m.inPlace.name||(!link.verifiedKey&&(m.inPlace.verifiedKey||figma.root.name!==m.inPlace.file))||link.nodeId!==m.inPlace.nodeId||link.fileKey!==m.inPlace.fileKey)throw Error('目标已变化，请重新预览')
    destination=dest.id
    audit.target={id:dest.id,name:dest.name,source:page.id,roots:page.nodes.length}
    created++;lastPage=dest
@@ -467,20 +524,43 @@ figma.ui.onmessage=async m=>{
    n.remove()
   }catch(e){if(copy&&!copy.removed)copy.remove();log.push(a.name+' 关联失败 '+e)}
  }
+ const corrected=new Map()
+ audit.aligned=[]
  function verify(a,n){
+  const fail=reason=>record(a,reason)
+  try{inspectNode(a,n,fail)}catch(e){fail('读取异常 '+e)}
   if(n&&reviews.has(a))for(const item of reviews.get(a))item.destination=n.id
-  const fail=reason=>{throw Error(a.name+' ['+a.id+'] Figma ['+(n&&n.id||'未创建')+'] '+reason)}
-  if(!n||n.name!==a.name)fail('缺失或顺序变化')
+  audit.checked++
+  if(a.type!=='SVG'){
+   const actual=n&&n.children||[],kids=a.children||[]
+   if(kids.length!==actual.length){
+    record(a,'子层数量变化')
+    if(n) audit.reviewItems[audit.reviewItems.length-1].destination=n.id
+   }
+   kids.forEach((c,i)=>verify(c,actual[i]))
+  }
+ }
+ function inspectNode(a,n,fail){
+  if(!n||n.name!==a.name)return fail('缺失或顺序变化')
+  if(a.type==='BOOLEAN_OPERATION'&&n.type===a.type&&a.booleanOperation===n.booleanOperation&&
+     (!n.parent||n.parent.type!=='BOOLEAN_OPERATION')&&n.width>0&&n.height>0){
+   const fix=commonShift(a,n)
+   if(fix){
+    n.relativeTransform=fix.matrix
+    corrected.set(a,fix.matrix)
+    a.children.forEach(c=>corrected.set(c,c.matrix.map(([u,v,t],i)=>[u,v,t+fix.shift[i]])))
+    audit.aligned.push({source:a.id,destination:n.id,shift:fix.shift})
+   }
+  }
   for(const k of ['width','height']){
    if(a.type==='BOOLEAN_OPERATION'&&a[k]>0&&n[k]===0)fail(k+' 布尔运算塌缩')
    if(!Number.isFinite(n[k])||Math.abs(n[k]-a[k])>.5)fail(k+' 尺寸变化')
   }
-  if(a.type==='BOOLEAN_OPERATION'&&n.type==='BOOLEAN_OPERATION'&&
-     (a.children||[]).length===n.children.length&&a.children&&a.children.some((c,i)=>c.matrix&&!matches(c.matrix,localMatrix(n.children[i])))){
-   try{restoreBoolean(a,n,true)}catch(e){fail('布尔运算位置修复失败 '+e)}
-  }
   if(a.type==='BOOLEAN_OPERATION'&&a.booleanOperation!==n.booleanOperation)fail('布尔运算变化')
-  if(a.matrix&&!matches(a.matrix,localMatrix(n)))fail('位置或变换变化')
+  if(a.matrix){
+   const wanted=corrected.get(a)||a.matrix,actual=localMatrix(n)
+   if(!actual||wanted.some((row,k)=>!matches(row.slice(0,2),actual[k].slice(0,2))||!Number.isFinite(actual[k][2])||Math.abs(row[2]-actual[k][2])>.01))fail('位置或变换变化')
+  }
   if(a.visible!=null&&a.visible!==n.visible)fail('可见性变化')
   if(!!a.isMask!==!!n.isMask||(a.isMask&&n.maskType!==(a.isMaskOutline?'VECTOR':'ALPHA')))fail('蒙版变化')
   if(a.opacity!=null&&a.type!=='SLICE'&&!matches(a.opacity,n.opacity))fail('透明度变化')
@@ -516,17 +596,14 @@ figma.ui.onmessage=async m=>{
    }
    if(a.effects&&a.effects.length&&!matches(a.effects.map(effect),n.effects))fail('效果变化')
    for(const r of a.runs||[])if((r.fills||[]).some(x=>x.type==='IMAGE'))verifyImages(r.fills,n.getRangeFills(r.start,r.end))
-   const kids=a.children||[],actual=n.children||[]
-   if(kids.length!==actual.length)fail('子层数量变化')
-   kids.forEach((c,i)=>verify(c,actual[i]))
   }
   audit.properties++
-  audit.checked++
  }
  for(const batch of batches){
   const actual=batch.dest.children.slice(batch.start)
+  if(m.direct)rootIds=actual.map(n=>n.id)
   roots+=actual.length
-  if(actual.length!==batch.page.nodes.length)throw Error('顶层数量变化')
+  if(actual.length!==batch.page.nodes.length)record(batch.page,'顶层数量变化')
   batch.page.nodes.forEach((a,i)=>verify(a,actual[i]))
   if(m.expected){
    const ref=batch.page.preview
@@ -541,5 +618,5 @@ figma.ui.onmessage=async m=>{
  }
  complete=!audit.review&&audit.checked===expected&&count===expected
  }catch(e){log.push('中断 '+e)}
- finally{busy=false;send({done:true,preview,complete,destination,roots,count,audit,summary:(complete?'结构及属性检查通过 ':'需复核 ')+created+' 页 · '+count+' 层 · '+log.length+' 条提示',log})}
+ finally{busy=false;send({done:true,rootIds,preview,complete,destination,roots,count,audit,summary:(complete?'结构及属性检查通过 ':'需复核 ')+created+' 页 · '+count+' 层 · '+log.length+' 条提示',log})}
 }

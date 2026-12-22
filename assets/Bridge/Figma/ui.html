@@ -1,10 +1,11 @@
 <!doctype html><meta charset="utf-8"><style>
 body{font:14px/1.6 system-ui;color:#182f36;margin:24px}button,select,a{display:block;box-sizing:border-box;width:100%;padding:11px;border:1px solid #ddd;border-radius:8px;margin:14px 0;font:inherit}button,a{background:#006d63;color:white;cursor:pointer;text-align:center}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 monospace}button:disabled{opacity:.5}
 </style>
-<pre id="log"></pre><details><summary>Bridge OSS 0.5.0-beta · 在线批量迁移（可选）</summary>
- <label>确认当前文件，粘贴当前画板的 Figma 链接<input id="target" type="url" style="width:100%"></label>
+<pre id="log"></pre><details><summary>Bridge OSS 0.6.0-beta · 在线迁移（指定页或批量）</summary>
+ <label>确认当前文件，粘贴 Figma 页面链接（批量新建页也可用画板链接）<input id="target" type="url" style="width:100%"></label>
  <label><input type="checkbox" id="confirmed">我已核对当前文件与链接一致（不同文件可有相同节点 ID）</label>
- <input id="key"  type="password" placeholder="粘贴本端配对码"><button id="connect">连接并处理队列</button>
+ <label><input type="checkbox" id="onlinePage">在线写入链接指定的当前空白页，续批仅追加到同一页</label>
+ <input id="key"   type="password" placeholder="粘贴本端配对码"><button id="connect">连接并处理队列</button>
  <small>请核对当前文件。连接后会自动处理任务。关闭插件可断开。</small></details><h2>离线导入 · 无需配对</h2>
 <p>选择 MasterGo 导出的 .mg.json。安装插件请在 Figma 开发菜单选择 manifest.json。</p>
 <input id="files" type="file" accept=".mg.json,.json" multiple>
@@ -13,6 +14,7 @@ body{font:14px/1.6 system-ui;color:#182f36;margin:24px}button,select,a{display:b
 <details><summary>高级选项与单画板修复</summary>
 <label><input type="checkbox" id="layout">尝试恢复自动布局</label><br>
 <label><input type="checkbox" id="link">尝试关联同包内结构一致的实例</label><br>
+<label>缺失字体映射（可选，在线和离线）<input id="fontMap" placeholder='{"Source":"Replacement"}'></label>
 <label>修复到新页 <input id="board" placeholder="源顶层 ID，例如 1:2"></label></details>
 <pre id="preview"></pre>
 <label id="approval" hidden><input type="checkbox" id="agree">已核对当前文件、页面和链接一致</label>
@@ -20,7 +22,7 @@ body{font:14px/1.6 system-ui;color:#182f36;margin:24px}button,select,a{display:b
 <script>
 const $=id=>document.getElementById(id)
 let board='',queue=[],report='',current='',url,ready=false,inPlace=null
-const fields=['files','mode','pageUrl','board','layout','link','agree','connect','go']
+const fields=['files','mode','pageUrl','board','layout','link','fontMap','agree','connect','go']
 function lock(value){for(const id of fields)$(id).disabled=value}
 function reset(){
  ready=false;inPlace=null
@@ -28,7 +30,7 @@ function reset(){
  $('approval').hidden=true;$('agree').checked=false
  $('go').textContent='预览迁移';$('preview').textContent=''
 }
-for(const id of fields.slice(0,6))$(id).oninput=reset
+for(const id of fields.slice(0,8))$(id).oninput=reset
 const installHint='这是插件清单。请用 Figma 的 Plugins → Development → Import plugin from manifest… 安装。导入设计请选择 .mg.json。'
 async function readPack(file){
  if(/^manifest\.json$/i.test(file.name))throw Error(installHint)
@@ -66,7 +68,7 @@ async function next(){
  $('log').textContent+='\n读取 '+current
  try{
   const pack=await readPack(f)
-  parent.postMessage({pluginMessage:{nonce,pack,board,inPlace,url:$('pageUrl').value.trim(),confirmed:$('agree').checked,layout:$('layout').checked,link:$('link').checked}},'*')
+  parent.postMessage({pluginMessage:{nonce,fontMap:$('fontMap').value,pack,board,inPlace,url:$('pageUrl').value.trim(),confirmed:$('agree').checked,layout:$('layout').checked,link:$('link').checked}},'*')
  }catch(e){report+=current+' '+e+'\n';$('log').textContent+=' '+e;queue=[];next()}
 }
 $('go').onclick=async()=>{
@@ -114,7 +116,7 @@ let received=false,session,identity,active=null
 function halt(err){
  if(!received&&identity){
   session=identity=null
-  $('go').disabled=$('connect').disabled=$('key').disabled=false
+  $('onlinePage').disabled=$('target').disabled=$('fontMap').disabled=$('go').disabled=$('connect').disabled=$('key').disabled=false
   $('log').textContent=String(err)+'。已退出连接模式。先停止两端队列并核对有无在途写入，再使用下方离线迁移。'
   return
  }
@@ -151,17 +153,17 @@ async function poll(){
   }
   received=true;active=task
   $('log').textContent='正在处理第 '+(active.i+1)+' 页，第 '+(active.part+1)+' 批'
-  parent.postMessage({pluginMessage:{nonce,...task,expected:identity.doc}},'*')
+  parent.postMessage({pluginMessage:{nonce,...task,fontMap:$('fontMap').value,expected:identity.doc}},'*')
  }catch(e){halt(e)}
 }
 $('connect').onclick=()=>{
  if(!$('confirmed').checked){$('log').textContent='请先核对文件并勾选确认';return}
  if($('go').disabled)return
  if(!$('key').value.trim()){$('log').textContent='请输入配对码，或使用下方离线迁移';return}
- $('go').disabled=$('connect').disabled=$('key').disabled=true
+ $('onlinePage').disabled=$('target').disabled=$('fontMap').disabled=$('go').disabled=$('connect').disabled=$('key').disabled=true
  $('log').textContent='正在请求文件信息'
  session=Date.now()+'-'+Math.random()
- parent.postMessage({pluginMessage:{nonce,inspect:true,url:$('target').value.trim()}},'*')
+ parent.postMessage({pluginMessage:{nonce,inspect:true,fontMap:$('fontMap').value,direct:$('onlinePage').checked,url:$('target').value.trim()}},'*')
 }
 function changedPixel(a,b,i){
  const alpha=a[i+3],beta=b[i+3]
@@ -221,10 +223,10 @@ onmessage=async e=>{
  if(!e.data||(e.data.pluginMessage||e.data).nonce!==nonce)return
  if(!session)return manual(e)
  const m=e.data.pluginMessage||e.data
- if(m.error&&!identity){session=null;$('go').disabled=$('connect').disabled=$('key').disabled=false;$('log').textContent=m.error;return}
+ if(m.error&&!identity){session=null;$('onlinePage').disabled=$('target').disabled=$('fontMap').disabled=$('go').disabled=$('connect').disabled=$('key').disabled=false;$('log').textContent=m.error;return}
  if(m.identity&&!identity){
-  if(m.release!=='0.5.0-beta')return halt('插件入口与面板版本不一致，请同时更新 code.js 和 ui.html')
-  identity={release:m.release,doc:m.doc,fileKey:m.fileKey,nodeId:m.nodeId,verifiedKey:m.verifiedKey};return poll()}
+  if(m.release!=='0.6.0-beta')return halt('插件入口与面板版本不一致，请同时更新 code.js 和 ui.html')
+  identity={direct:m.direct,release:m.release,doc:m.doc,fileKey:m.fileKey,nodeId:m.nodeId,verifiedKey:m.verifiedKey};return poll()}
  if(m.status){$('log').textContent=m.status;return}
  if(active===null||!(m.pack||m.done||m.error))return
  const {i,part,pack}=active;active=null

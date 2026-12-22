@@ -3,7 +3,7 @@ const fs=require('node:fs'), http=require('node:http'), crypto=require('node:cry
 process.umask(0o077)
 const [cmd,dir,source,target,...ids]=process.argv.slice(2)
 function check(ok,msg){if(!ok)throw Error(msg)}
-check(dir,'node scripts/bridge.cjs batch DIR PLAN | serve DIR | status DIR | doctor DIR | resolve DIR INDEX done|retry|empty FILE_INDEX')
+check(dir,'node scripts/bridge.cjs direct DIR MASTERGO_URL FIGMA_URL | batch DIR PLAN | serve DIR | status DIR | doctor DIR | resolve DIR INDEX done|retry|empty FILE_INDEX')
 const file=name=>path.join(dir,name)
 const read=name=>JSON.parse(fs.readFileSync(file(name),'utf8'))
 function save(name,value){
@@ -13,8 +13,19 @@ function save(name,value){
 }
 const job='job.json'
 const page=id=>({id,state:'pending',parts:[],offset:0,cursor:0})
-if(cmd==='batch'){
- const files=JSON.parse(fs.readFileSync(source,'utf8'))
+function direct(){
+ const u=new URL(source),q=u.searchParams
+ check(u.protocol==='https:'&&['mastergo.com','www.mastergo.com'].includes(u.hostname),'需要 MasterGo 链接')
+ const field=(key,pattern)=>{
+  check(q.getAll(key).length===1&&pattern.test(q.get(key)),'缺失或重复 '+key)
+  return q.get(key)
+ }
+ const layerId=q.has('layer_id')?field('layer_id',/^\d+:\d+$/):undefined
+ check(new URL(target).searchParams.getAll('node-id').length===1,'需要唯一目标页面')
+ return [{source:field('file',/^\d+$/),target,pages:[field('page_id',/^\d+:\d+$/)],layerId}]
+}
+if(cmd==='batch'||cmd==='direct'){
+ const files=cmd==="direct"?direct():JSON.parse(fs.readFileSync(source,'utf8'))
  check(Array.isArray(files)&&files.length,'缺少文件列表')
  const jobs=files.map((f,k)=>{
   check(typeof f.source==='string'&&typeof f.target==='string'&&f.target.trim(),'请用字符串提供来源与目标名称')
@@ -29,10 +40,11 @@ if(cmd==='batch'){
   check(/^\d+:\d+$/.test(nodeId)&&nodeId!=='0:0','请指定已有画板或页面链接')
   const limit=f.limit??30
   check(Number.isSafeInteger(limit)&&limit>0,'分批数无效')
-  return {k,source:src,target:key[1],nodeId,paths:f.paths||{},limit,all,pages:all?[]:[...new Set(f.pages)].map(page)}
+  if(cmd==='batch')check(!('layerId' in f)&&(/^\d+$/.test(f.source)||!new URL(f.source).searchParams.has('layer_id')),'图层链接请使用 direct')
+  return {k,direct:cmd==='direct',layerId:f.layerId,source:src,target:key[1],nodeId,paths:f.paths||{},limit,all,pages:all?[]:[...new Set(f.pages)].map(page)}
  })
  for(const key of ['source','target'])check(new Set(jobs.map(j=>j[key])).size===jobs.length,'重复来源或目标名，请核对清单')
- fs.mkdirSync(dir);save(job,{version:7,jobs});process.exit()
+ fs.mkdirSync(dir);save(job,{version:8,jobs});process.exit()
 }
 const data=read(job)
 if(cmd==='doctor'){
@@ -44,7 +56,7 @@ if(cmd==='doctor'){
    handshake:seen?'observed':'unknown',lastRequestSecondsAgo:age(seen?.time),
    inFlight:j.pages.some(p=>p.state===(role==='mg'?'exporting':'importing'))}
  })}))
- console.log(JSON.stringify({expected:'0.5.0-beta',heartbeatSecondsAgo:age(live.time),jobs},null,2))
+ console.log(JSON.stringify({expected:'0.6.0-beta',heartbeatSecondsAgo:age(live.time),jobs},null,2))
  process.exit()
 }
 if(cmd==='status'){
@@ -54,7 +66,7 @@ if(cmd==='status'){
  }
  process.exit()
 }
-check(data.version===7,'旧任务请用原版本核实进度')
+check(data.version===8,'旧任务请用原版本核实进度')
 if(cmd==='resolve'){
  const j=data.jobs[Number(ids[0]||0)],p=j?.pages[Number(source)]
  check(p&&['importing','review','failed'].includes(p.state)&&['done','retry','empty'].includes(target),'请核实异常页和文件序号')
@@ -74,9 +86,10 @@ const sessions={},receipts=new Map()
 const clients={}
 function heartbeat(){save('activity.json',{time:Date.now(),clients})}
 function next(role,b){
- check(b.v===3&&b.quality===4&&b.release==='0.5.0-beta','请更新两端插件至 0.5.0-beta')
+ check(b.v===3&&b.quality===4&&b.release==='0.6.0-beta','请更新两端插件至 0.6.0-beta')
  const mg=role==='mg',j=data.jobs.find(x=>b.doc===(mg?x.source:x.target))
  check(j,'文件不在清单')
+ if(!mg)check(!!j.direct===!!b.direct,'请核对在线写入模式和目标页面')
  if(!mg)check(j.target===b.fileKey&&b.nodeId===j.nodeId,'目标文件或节点不匹配')
  const slot=role+j.k
  check(typeof b.session==='string'&&b.session.length>5&&(!sessions[slot]||sessions[slot]===b.session),'连接无效或已有连接')
@@ -98,12 +111,12 @@ function next(role,b){
   const p=j.pages[i]
   if(mg){
    p.state=busy;save(job,data)
-   return {i,scope:'id',pageId:p.id,offset:p.offset,limit:p.limit||j.limit,part:p.parts.length}
+   return {i,scope:'id',layerId:j.layerId,pageId:p.id,offset:p.offset,limit:p.limit||j.limit,part:p.parts.length}
   }
   if(p.state!=='ready')return {wait:p.state}
   const pack=read(name(i,p.cursor)+'.mg.json')
   p.state=busy;save(job,data)
-  return {i,pack,part:p.cursor,destination:p.destination,previous:p.parts.slice(0,p.cursor).reduce((s,x)=>s+x.roots,0)}
+  return {i,pack,direct:j.direct,priorIds:j.direct?(p.rootIds||[]):undefined,part:p.cursor,destination:p.destination,previous:p.parts.slice(0,p.cursor).reduce((s,x)=>s+x.roots,0)}
  }
  const i=b.i,p=j.pages[i]
  check(b.action==='result'&&Number.isInteger(i)&&p,'任务无效')
@@ -113,6 +126,7 @@ function next(role,b){
    check(!b.error,b.error)
    const a=b.pack,q=a?.pages?.[0]
    check(a?.version==='mg-bridge-1'&&a.pages.length===1&&q.id===p.id&&Array.isArray(q.nodes)&&Array.isArray(q.order),'源页不匹配')
+   if(j.layerId)check(q.order.length===1&&q.order[0]===j.layerId,'源图层不匹配')
    if(q.nodes.some(n=>n.visible!==false&&n.width>0&&n.height>0&&n.type!=='SLICE')){
     const ref=q.preview
     check(ref&&Number.isSafeInteger(ref.index)&&q.nodes[ref.index]&&ref.scale>0&&ref.scale<=1&&typeof ref.png==='string'&&ref.png.startsWith('iVBORw0KGgo'),'缺少源预览，请检查插件版本及导出权限')
@@ -133,7 +147,9 @@ function next(role,b){
   const {destination,log,summary,audit,complete,roots,count}=b
   save('report-'+name(i,p.cursor)+'.json',{destination,log,summary,audit,complete,roots,count})
   const part=p.parts[p.cursor]
-  const good=complete===true&&audit?.properties===part.count&&audit?.visual?.status===part.visual&&!!part.visual&&Number.isSafeInteger(part.count)&&part.count>0&&audit?.checked===part.count&&count===part.count&&roots===part.roots&&destination&&(!p.cursor||destination===p.destination)
+  const correctPage=!j.direct||(destination===j.nodeId&&Array.isArray(b.rootIds)&&b.rootIds.length===part.roots&&b.rootIds.every(id=>typeof id==='string'&&id))
+  const good=correctPage&&complete===true&&audit?.properties===part.count&&audit?.visual?.status===part.visual&&!!part.visual&&Number.isSafeInteger(part.count)&&part.count>0&&audit?.checked===part.count&&count===part.count&&roots===part.roots&&destination&&(!p.cursor||destination===p.destination)
+  if(good&&j.direct)p.rootIds=(p.rootIds||[]).concat(b.rootIds)
   if(!p.cursor&&destination)p.destination=destination
   if(!destination&&count===0&&roots===0&&log.includes('中断 Error: network: fallback font unavailable')&&(p.retries||0)<2){p.retries=(p.retries||0)+1;p.state='ready';save(job,data);return {ok:true}}
   p.issues=(p.issues||0)+log.length
@@ -157,14 +173,23 @@ const server=http.createServer(async(req,res)=>{
   check(req.method==='POST'&&['mg','fg'].includes(role)&&req.headers.authorization==='Bearer '+keys[role],'配对码错误')
   let size=0,parts=[]
   for await(const chunk of req){size+=chunk.length;check(size<=256*1024*1024,'超过 256 MiB，请分批');parts.push(chunk)}
-  const body=JSON.parse(Buffer.concat(parts).toString())
+  let raw=Buffer.concat(parts)
+  if(raw[0]===31&&raw[1]===139)raw=require('node:zlib').gunzipSync(raw,{maxOutputLength:256*1024*1024})
+  const body=JSON.parse(raw.toString())
   check(typeof body.rid==='string'&&/^[0-9-]{7,64}$/.test(body.rid),'请求 ID 无效')
   const slot=JSON.stringify([role,body.doc,body.session])
+  const deliver=reply=>{
+   if(reply.length>32768&&/\bgzip\b/.test(req.headers['accept-encoding']||'')){
+    res.setHeader('Content-Encoding','gzip')
+    return res.end(require('node:zlib').gzipSync(reply,{level:3}))
+   }
+   res.end(reply)
+  }
   const last=receipts.get(slot)
-  if(last&&last.rid===body.rid)return res.end(last.reply)
+  if(last&&last.rid===body.rid)return deliver(last.reply)
   const reply=JSON.stringify(next(role,body))
   receipts.set(slot,{rid:body.rid,reply})
-  res.end(reply)
+  deliver(reply)
  }catch(e){res.statusCode=400;res.end(JSON.stringify({error:e.message}))}
 })
 server.listen(port,host,()=>{
