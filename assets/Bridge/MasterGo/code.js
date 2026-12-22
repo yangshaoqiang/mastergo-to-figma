@@ -13,7 +13,7 @@ function encode(bytes){
 mg.ui.onmessage=async event=>{
  const m=event.pluginMessage||event
  const send=data=>mg.ui.postMessage({...data,nonce:m.nonce})
- if(m.inspect){try{send({identity:true,release:'0.4.0-beta',doc:String(mg.documentId),ids:mg.document.children.map(p=>p.id)})}catch(err){send({error:String(err)})};return}
+ if(m.inspect){try{send({identity:true,release:'0.5.0-beta',doc:String(mg.documentId),ids:mg.document.children.map(p=>p.id)})}catch(err){send({error:String(err)})};return}
  if(m.expected&&String(mg.documentId)!==m.expected){send({error:'源文件变化'});return}
  if(!m.scope){send({status:'消息字段 '+Object.keys(m).join(',')});return};if(busy)return
  busy=true

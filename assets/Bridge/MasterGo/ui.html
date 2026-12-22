@@ -1,11 +1,11 @@
 <!doctype html><meta charset="utf-8"><style>
 body{font:14px/1.6 system-ui;color:#182f36;margin:24px}button,select,a{display:block;box-sizing:border-box;width:100%;padding:11px;border:1px solid #ddd;border-radius:8px;margin:14px 0;font:inherit}button,a{background:#006d63;color:white;cursor:pointer;text-align:center}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 monospace}button:disabled{opacity:.5}
 </style>
-<pre id="log"></pre><details open><summary>Bridge OSS 0.4.0-beta · 连接本机</summary>
+<pre id="log"></pre><details><summary>Bridge OSS 0.5.0-beta · 在线批量迁移（可选）</summary>
  <input id="key" type="password" placeholder="粘贴本端配对码"><button id="connect">连接并处理队列</button>
- <small>请核对当前文件。连接后会自动处理任务。关闭插件可断开。</small></details><h2>导出设计稿</h2>首次建议选择一个有代表性的画板。
+ <small>请核对当前文件。连接后会自动处理任务。关闭插件可断开。</small></details><h2>离线导出设计稿</h2>保存 .mg.json 后直接在 Figma 导入，无需配对。
 <select id="scope"><option value="selection">选中的画板或图层</option><option value="page">当前页面</option><option value="id">按页面 ID 导出</option><option value="all">当前文件的全部页面</option></select>
-<input id="pageId" hidden placeholder="输入链接里的 page_id 值"><button id="go">生成本地迁移包</button><div id="out"></div>
+<input id="pageId" hidden placeholder="粘贴 MasterGo 链接或页面 ID"><button id="go">生成本地迁移包</button><div id="out"></div>
 <script>
 const $=id=>document.getElementById(id)
 $('scope').onchange=()=>{$('pageId').hidden=$('scope').value!=='id'}
@@ -14,7 +14,17 @@ const nonce=crypto.getRandomValues(new Uint32Array(4)).join('-')
 $('go').onclick=()=>{
  if(url)URL.revokeObjectURL(url)
  $('out').textContent='';$('go').disabled=true;$('log').textContent='正在读取…'
- parent.postMessage({pluginMessage:{nonce,scope:$('scope').value,pageId:$('pageId').value.trim()}},'*')
+ let pageId=$('pageId').value.trim(),expected
+ if($('scope').value==='id'){
+  const match=/[?&]page_id=(\d+)(?::|%3A)(\d+)(?:[&#]|$)/i.exec(pageId)
+  if(match){
+   const file=/[?&]file=(\d+)(?:[&#]|$)/.exec(pageId)
+   if(file)expected=file[1]
+   pageId=match[1]+':'+match[2]
+  }
+  if(!/^\d+:\d+$/.test(pageId)){$('go').disabled=false;$('log').textContent='请检查页面 ID 或链接';return}
+ }
+ parent.postMessage({pluginMessage:{nonce,scope:$('scope').value,pageId,expected}},'*')
 }
 const manual=e=>{
  const m=e.data.pluginMessage||e.data
@@ -32,9 +42,15 @@ const manual=e=>{
  $('log').textContent=p.pages.map(page=>page.name+' ('+page.id+')').join('\n')+'\n'+p.pages.length+' 页 · '+p.count+' 层 · '+p.issues.length+' 条提示\n'+p.issues.slice(0,30).join('\n')
 }
 const role='mg'
-let session,identity,active=null,pieces={}
+let received=false,session,identity,active=null,pieces={}
 function halt(err){
- $('log').textContent=String(err)+'。请运行 doctor 检查连接和版本。写入中断时先核实目标页。'
+ if(!received&&identity){
+  session=identity=null
+  $('go').disabled=$('connect').disabled=$('key').disabled=false
+  $('log').textContent=String(err)+'。已退出连接模式。先停止两端队列并核对有无在途写入，再使用下方离线迁移。'
+  return
+ }
+ $('log').textContent=String(err)+'。请运行 doctor 核实在途任务和目标页面，勿重复写入。'
 }
 async function rpc(body){
  const rid=crypto.getRandomValues(new Uint32Array(4)).join("-");body={...body,rid}
@@ -42,12 +58,12 @@ async function rpc(body){
  if(body.pack&&new Blob([payload]).size>255*1024*1024)payload=JSON.stringify({...identity,v:3,quality:4,session,rid,action:'result',i:body.i,part:body.part,error:'包过大，请降低 limit 或拆分选区'})
  for(let attempt=0;;attempt++){
  let response,reply
- const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),90000)
+ const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),received?90000:10000)
  try{
  response=await fetch('http://127.0.0.1:38471/'+role,{signal:ctrl.signal,method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+$('key').value.trim()},body:payload})
  reply=await response.json()
  }catch(err){
-  if(attempt>=4)throw err
+  if(!received||attempt>=4)throw err
   $('log').textContent='本机连接中断，正在重连 '+(attempt+1)+'/4'
   await new Promise(resolve=>setTimeout(resolve,1000*2**attempt))
   continue
@@ -64,13 +80,14 @@ async function poll(){
    $('log').textContent='队列状态 '+(task.wait||'等待源端')
    setTimeout(poll,1800);return
   }
-  pieces={};active=task
+  received=true;pieces={};active=task
   $('log').textContent='正在处理第 '+(active.i+1)+' 页，第 '+(active.part+1)+' 批'
   parent.postMessage({pluginMessage:{nonce,...task,expected:identity.doc}},'*')
  }catch(e){halt(e)}
 }
 $('connect').onclick=()=>{
- if($('go').disabled||!$('key').value.trim())return
+ if($('go').disabled)return
+ if(!$('key').value.trim()){$('log').textContent='请输入配对码，或使用下方离线迁移';return}
  $('go').disabled=$('connect').disabled=$('key').disabled=true
  $('log').textContent='正在请求文件信息';session=Date.now()+'-'+Math.random()
  parent.postMessage({pluginMessage:{nonce,inspect:true}},'*')
@@ -81,7 +98,7 @@ onmessage=async e=>{
  const m=e.data.pluginMessage||e.data
  if(m.error&&!identity){session=null;$('go').disabled=$('connect').disabled=$('key').disabled=false;$('log').textContent=m.error;return}
  if(m.identity&&!identity){
-  if(m.release!=='0.4.0-beta')return halt('插件入口与面板版本不一致，请同时更新 code.js 和 ui.html')
+  if(m.release!=='0.5.0-beta')return halt('插件入口与面板版本不一致，请同时更新 code.js 和 ui.html')
   identity={release:m.release,doc:m.doc,fileKey:m.fileKey,ids:m.ids};return poll()}
  if(m.waitPage&&active){
   active.tick=(active.tick||0)+1;active.last=m.last

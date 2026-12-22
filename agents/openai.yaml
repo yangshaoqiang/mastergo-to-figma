@@ -1,4 +1,4 @@
 interface:
   display_name: "MasterGo → Figma"
-  short_description: "使用本机队列分批迁移可编辑设计图层，核对进度并复核异常页面"
-  default_prompt: "使用 $mastergo-to-figma 将指定 MasterGo 文件迁移到 Figma 新页面，保留可编辑图层并汇报检查结果。"
+  short_description: "离线导入指定空白页或分批迁移可编辑设计图层，核对进度并复核异常页面"
+  default_prompt: "使用 $mastergo-to-figma 将指定 MasterGo 文件迁移到 Figma 指定空白页或新页面，保留可编辑图层并汇报检查结果。"

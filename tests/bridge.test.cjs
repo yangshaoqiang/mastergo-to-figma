@@ -63,7 +63,7 @@ test('queue authentication, replay, batching, recovery and review',{timeout:1500
  async function rpc(role,body={},key=keys[role]){
   const identity=role==='mg'?{doc:plan[0].source,ids:['1:1','1:2','1:3']}:{doc:'DemoKey',fileKey:'DemoKey',nodeId:'1:2'}
   const r=await fetch('http://127.0.0.1:38471/'+role,{method:'POST',headers:{Authorization:'Bearer '+key},
-   body:JSON.stringify({...identity,v:3,quality:4,release:'0.4.0-beta',action:'poll',session:'test-session',rid:String(++serial),...body})})
+   body:JSON.stringify({...identity,v:3,quality:4,release:'0.5.0-beta',action:'poll',session:'test-session',rid:String(++serial),...body})})
   return r.json()
  }
  assert.ok((await rpc('mg',{},'bad')).error)
@@ -441,4 +441,76 @@ test('prefer available CJK font while retaining weight',async()=>{
  const face=await ctx.substituteFont('示例',{style:'Heavy'},{family:'Inter',style:'Regular'})
  assert.equal(face.family,'Noto Sans SC')
  assert.equal(face.style,'Bold')
+})
+
+test('offline preview rejects plugin manifests, empty and corrupt packages',async()=>{
+ const html=fs.readFileSync(path.join(__dirname,'../assets/Bridge/Figma/ui.html'),'utf8')
+ const ctx={}
+ vm.runInNewContext(html.slice(html.indexOf('const installHint'),html.indexOf('function prepared')),ctx)
+ const read=(name,data)=>ctx.readPack({name,text:async()=>JSON.stringify(data)})
+ await assert.rejects(read('manifest.json',{}),/Import plugin/)
+ await assert.rejects(read('fake.mg.json',{main:'code.js',api:'1'}),/Import plugin/)
+ await assert.rejects(read('other.json',sample),/mg\.json/)
+ await assert.rejects(read('empty.mg.json',{...sample,pages:[]}),/无效/)
+ await assert.rejects(read('bad.mg.json',{...sample,count:1}),/数量/)
+ assert.equal((await read('demo.mg.json',sample)).count,5)
+})
+
+test('offline target is rechecked after preview and preserves name and editable stretch',async()=>{
+ let reply
+ const page={id:'1:2',name:'Target',type:'PAGE',children:[],async loadAsync(){},appendChild(n){this.children.push(n)}}
+ const figma={root:{name:'Demo'},fileKey:'DemoKey',currentPage:page,showUI(){},ui:{postMessage(m){reply=m}},
+  async getNodeByIdAsync(id){return id===page.id?page:null},async loadFontAsync(){},
+  createRectangle(){return {type:'RECTANGLE',visible:true,opacity:1,resize(width,height){Object.assign(this,{width,height})}}},
+  base64Decode:atob,createImage(){return {hash:'example'}}}
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../assets/Bridge/Figma/code.js'),'utf8'),{figma,__html__:''})
+ const send=figma.ui.onmessage,url=plan[0].target
+ await send({previewTarget:true,url})
+ const inPlace=reply.targetInfo
+ assert.equal(inPlace.name,'Target')
+ const pack=structuredClone({...sample,pages:[sample.pages[1]],count:1})
+ pack.pages[0].nodes[0].fills[0].scaleMode='STRETCH'
+ const write=async changes=>{await send({url,inPlace,confirmed:true,pack:structuredClone(pack),...changes});return reply}
+ assert.equal((await write({pack:sample})).complete,false)
+ assert.equal((await write({confirmed:false})).complete,false)
+ assert.equal((await write({url:url.replace('DemoKey','Other')})).complete,false)
+ figma.currentPage={id:'1:3'}
+ assert.equal((await write()).complete,false)
+ figma.currentPage=page
+ page.name='Renamed'
+ assert.equal((await write()).complete,false)
+ page.name='Target'
+ assert.equal(page.children.length,0)
+ const result=await write()
+ assert.equal(result.complete,true,JSON.stringify(result))
+ assert.equal(result.audit.stretch,1)
+ assert.equal(page.name,'Target')
+ assert.equal(page.children[0].fills[0].scaleMode,'CROP')
+ assert.equal(JSON.stringify(page.children[0].fills[0].imageTransform),'[[1,0,0],[0,1,0]]')
+ assert.equal((await write()).complete,false)
+ assert.equal(page.children.length,1)
+})
+
+test('panels recover before assignment and preserve MasterGo page ID strings',async()=>{
+ for(const app of ['MasterGo','Figma']){
+  const fields={},messages=[]
+  const html=fs.readFileSync(path.join(__dirname,'../assets/Bridge/'+app+'/ui.html'),'utf8')
+  const ctx={document:{getElementById:id=>fields[id]||(fields[id]={value:'',checked:true})},
+   parent:{postMessage:m=>messages.push(m.pluginMessage)},crypto:require('node:crypto').webcrypto,
+   AbortController,setTimeout,clearTimeout,fetch:async()=>{throw Error('offline')}}
+  vm.runInNewContext(html.match(/<script>([\s\S]+?)<\/script>/)[1],ctx)
+  ctx.document.getElementById('key').value='test'
+  fields.connect.onclick()
+  const {nonce}=messages.pop()
+  await ctx.onmessage({data:{pluginMessage:{nonce,identity:true,release:'0.5.0-beta'}}})
+  assert.equal(fields.go.disabled,false)
+  assert.match(fields.log.textContent,/离线迁移/)
+  if(app==='MasterGo'){
+   fields.scope.value='id'
+   ctx.document.getElementById('pageId').value='https://mastergo.com/goto/demo?page_id=2%3A003&file=123'
+   fields.go.onclick()
+   assert.equal(messages[0].pageId,'2:003')
+   assert.equal(messages[0].expected,'123')
+  }
+ }
 })

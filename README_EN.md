@@ -1,12 +1,18 @@
 # MasterGo → Figma
 
-[中文](README.md) · MIT · v0.4.0-beta
+[中文](README.md) · MIT · v0.5.0-beta
 
-Rebuild supported design layers on new Figma pages. Text stays editable, image fills can be replaced and supported shapes remain vectors. Unsupported content is reported. This independent project is unaffiliated with either product.
+Rebuild supported design layers on new Figma pages or the current empty page. Text stays editable, image fills can be replaced and supported shapes remain vectors. Unsupported content is reported. This independent project is unaffiliated with either product.
 
-## 0.4 diagnostics and text fitting
+## 0.5 offline import into an empty page
 
-Run `node scripts/setup.cjs` for local resource checks and manifest paths. Verify registration in the client and check both panels for Bridge OSS 0.4.0-beta. Preserve client-generated IDs. If MasterGo reports `table index is out of bounds` before opening the panel, confirm synchronization and obtain permission before refreshing only the current design tab once.
+Export the current page or paste a MasterGo page URL in the page ID field. Save the .mg.json package. In Figma, open the intended empty page, choose the package and select the second destination option. Paste the page URL and click 预览迁移 to preview. Check the file and page names yourself, since the file key may be unavailable. Confirm and click 开始导入. Only one single-page package is accepted in this mode. Frame links, nonempty pages and changed targets are rejected. The page name stays intact. Use new pages for multiple packages or single-board repairs.
+
+No pairing, Node or desktop automation is needed offline. Use manifest.json only in the development menu. Save the structural report and inspect the result visually. STRETCH uses an identity CROP transform to keep the entire image replaceable. Before receiving work, a failed connection or 10-second request timeout unlocks offline controls. Stop both clients and check for pending or partial writes before switching. Never replay a partial import blindly.
+
+## Diagnostics and text fitting
+
+Run `node scripts/setup.cjs` for local resource checks and manifest paths. Verify registration in the client and check both panels for Bridge OSS 0.5.0-beta. Preserve client-generated IDs. If MasterGo reports `table index is out of bounds` before opening the panel, confirm synchronization and obtain permission before refreshing only the current design tab once.
 
 Run `node scripts/bridge.cjs doctor DIR` for service heartbeat age (updated every 10 seconds), previous authenticated requests per file and in-flight batches. Null means unknown. Old handshakes cannot establish current connectivity. Long batches may be quiet. Never replay writes based on silence alone.
 
@@ -16,7 +22,7 @@ Likely single lines are measured in Figma. Simple text can receive tighter spaci
 
 Use the desktop apps with development plugins enabled, export access to the source and edit access to the destination. Extract the release to a permanent folder. Import the manifest.json inside each corresponding folder under assets/Bridge through the development plugin menu. If an app requires its own ID, create a local development plugin and use its generated ID in a private copy of the manifest alongside code.js and ui.html.
 
-Run Bridge OSS in a blank Figma file and import [the fixture](examples/sample.mg.json). Expect two pages and five layers. Edit the text and replace an image. To migrate your own selection, export a .mg.json file in MasterGo and import it in Figma. Each manual import adds pages. Only import trusted packages. The plugin interface is in Chinese.
+Run Bridge OSS in a blank Figma file and import [the fixture](examples/sample.mg.json). Expect two pages and five layers. Edit the text and replace an image. To migrate your own selection, export a .mg.json file in MasterGo and import it in Figma. Preview before importing. New pages are the default. Only import trusted packages. The plugin interface is in Chinese.
 
 ## Local queue
 

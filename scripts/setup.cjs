@@ -12,7 +12,7 @@ const plugins=['MasterGo','Figma'].map(app=>{
  const script=ui.match(/<script>([\s\S]+?)<\/script>/)
  if(!script||!ui.includes('id="connect"')||!ui.includes('v:3,quality:4,'))throw Error(app+' 配对界面版本异常')
  new vm.Script(script[1])
- const release='0.4.0-beta'
+ const release='0.5.0-beta'
  if(!code.includes("release:'"+release+"'")||!ui.includes('Bridge OSS '+release))throw Error(app+' 入口与面板版本不一致')
  const digest=createHash('sha256').update(raw).update(code).update(ui).digest('hex').slice(0,12)
  return {app,name:m.name,release,manifest,digest,resources:'ready',registration:'unchecked',

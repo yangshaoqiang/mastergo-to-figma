@@ -1,4 +1,4 @@
-figma.showUI(__html__,{width:430,height:490})
+figma.showUI(__html__,{width:430,height:620})
 
 const fonts=new Map()
 async function font(f){
@@ -203,13 +203,22 @@ let binding
 async function identify(url){
  const match=/^https:\/\/(?:www\.)?figma\.com\/(?:design|file)\/([a-zA-Z0-9]+)(?:[/?#]|$)/.exec(url)
  if(!match)throw Error('请粘贴当前文件的 Figma 设计链接')
- const node=/[?&]node-id=(\d+)(?:-|:|%3A)(\d+)/i.exec(url)
+ const node=/[?&]node-id=(\d+)(?:-|:|%3A)(\d+)(?:[&#]|$)/i.exec(url)
  const nodeId=node&&node[1]+':'+node[2]
  let key
  try{key=figma.fileKey}catch(e){}
  if(key&&key!==match[1])throw Error('文件 ID 不匹配')
  if((!nodeId||nodeId==='0:0'||!(await figma.getNodeByIdAsync(nodeId))))throw Error('需要当前文件内已有画板或页面的链接')
  return {fileKey:match[1],nodeId,verifiedKey:!!key}
+}
+async function emptyTarget(url){
+ const link=await identify(url)
+ const page=await figma.getNodeByIdAsync(link.nodeId)
+ if(!page||page.type!=='PAGE')throw Error('请复制目标页面链接，不能使用画板链接')
+ await page.loadAsync()
+ if(figma.currentPage.id!==page.id)throw Error('请先切换到链接指定的页面')
+ if(page.children.length)throw Error('目标页已有内容，已停止。请核对历史导入，避免重复写入')
+ return {page,link}
 }
 function oneBoard(pack,id){
  const found=[]
@@ -224,9 +233,16 @@ function oneBoard(pack,id){
 let busy=false
 figma.ui.onmessage=async m=>{
  const send=data=>figma.ui.postMessage(Object.assign({},data,{nonce:m.nonce}))
+ if(m.previewTarget){
+  try{
+   const {page,link}=await emptyTarget(m.url)
+   send({targetInfo:{...link,name:page.name,file:figma.root.name}})
+  }catch(e){send({targetError:String(e)})}
+  return
+ }
  if(m.inspect){
   binding=undefined
-  try{binding=await identify(m.url);send({identity:true,release:'0.4.0-beta',doc:binding.fileKey,...binding})}
+  try{binding=await identify(m.url);send({identity:true,release:'0.5.0-beta',doc:binding.fileKey,...binding})}
   catch(e){send({error:String(e)})}
   return
  }
@@ -240,6 +256,7 @@ figma.ui.onmessage=async m=>{
  try{
  let p=m.pack
  if(!p||p.version!=='mg-bridge-1'||!Array.isArray(p.pages))throw Error('不支持的迁移包')
+ if(m.inPlace&&(m.expected||m.board||m.destination||p.pages.length!==1||!m.confirmed))throw Error('原位导入仅支持确认后的单页离线包')
  if(m.board){
   if(m.expected||m.destination||m.part)throw Error('仅手动模式支持单画板修复')
   p=oneBoard(p,m.board)
@@ -269,6 +286,12 @@ figma.ui.onmessage=async m=>{
    for(const [i,x] of (items||[]).entries()){
     if(x.type!=='IMAGE')continue
     const label=path+'['+i+'] '+x.key+' '
+    if(!p.images||typeof p.images[x.key]!=='string'||!p.images[x.key])throw Error(label+'缺少图片数据')
+    if(x.scaleMode==='STRETCH'){
+     x.scaleMode='CROP'
+     x.imageTransform=[[1,0,0],[0,1,0]]
+     audit.stretch=(audit.stretch||0)+1
+    }
     if(x.scaleMode==='CROP'){
      if(validCrop(x.imageTransform))audit.crops++
      else review(label+'CROP 缺少有效裁剪矩阵，暂用 FILL')
@@ -298,6 +321,7 @@ figma.ui.onmessage=async m=>{
   for(const c of a.children||[])preflight(c)
  }
  for(const page of p.pages)for(const a of page.nodes)preflight(a)
+ if(!m.expected)audit.visual={status:'not-sampled'}
  if(invalid)throw Error('预检未通过 '+invalid+' 层，未创建页面')
  if(!expected||expected!==p.count)throw Error('包为空或图层数异常')
  if(m.part>0&&!m.destination)throw Error('缺少续写目标')
@@ -402,6 +426,16 @@ figma.ui.onmessage=async m=>{
  for(const page of p.pages){
   const title=p.name+' / '+page.name
   if(m.expected&&!m.part&&m.destination)throw Error('首批不能覆盖已有页面')
+  if(m.inPlace){
+   const {page:dest,link}=await emptyTarget(m.url)
+   if(dest.name!==m.inPlace.name||figma.root.name!==m.inPlace.file||link.nodeId!==m.inPlace.nodeId||link.fileKey!==m.inPlace.fileKey)throw Error('目标已变化，请重新预览')
+   destination=dest.id
+   audit.target={id:dest.id,name:dest.name,source:page.id,roots:page.nodes.length}
+   created++;lastPage=dest
+   batches.push({dest,page,start:0})
+   for(const a of page.nodes)await build(a,dest)
+   continue
+  }
   const dest=m.destination?await figma.getNodeByIdAsync(m.destination):figma.createPage()
   if(!dest||dest.type!=='PAGE')throw Error('未找到目标页')
   if(m.destination){
