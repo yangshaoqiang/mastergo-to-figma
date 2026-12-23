@@ -20,3 +20,6 @@
 !/tests/bridge.test.cjs
 !/scripts/recover.cjs
 !/scripts/crop.cjs
+
+!/scripts/append.cjs
+!/tests/append.test.cjs

@@ -46,7 +46,7 @@ async function fitLine(a,n){
   if(!Number.isFinite(measured)||measured<=0)return 'review'
   if(measured<=w+.05)return
   const ratio=(w-.15)/measured
-  if(ratio>=.94&&a.runs.length===1&&/^[\x20-\x7e\u3400-\u9fff\uff00-\uffef]+$/.test(a.characters)&&a.characters.length>1&&spacing&&typeof spacing==='object'){
+  if(ratio>=.90&&a.runs.length===1&&/^[\x20-\x7e\u3400-\u9fff\uff00-\uffef]+$/.test(a.characters)&&a.characters.length>1&&spacing&&typeof spacing==='object'){
    const delta=(w-measured-.15)/(a.characters.length-1)
    if(delta>=-.06*a.runs[0].size){
     n.letterSpacing={unit:'PIXELS',value:delta}

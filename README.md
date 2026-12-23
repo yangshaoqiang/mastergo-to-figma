@@ -10,6 +10,14 @@
 | 本机批量迁移 | 另需 Node.js 18+ 和可用的本机端口 38471，无 npm 包依赖 |
 | AI 管理任务 | 另需能运行本地命令的 Skill 客户端，例如 Codex。无需 Computer Use |
 
+## 向已有页面追加一个图标画板
+
+可选后台流程需要 Node.js 18+、目标文件编辑权限及能执行 Figma Plugin API 的宿主。用 MasterGo MCP 导出指定画板的绝对定位 JSON 或准备单画板 Bridge 包，核实来源后按 SKILL.md 读取目标顶层 ID。运行以下命令只会在本机生成私有请求文件。
+
+`node scripts/append.cjs INPUT MASTERGO_URL FIGMA_URL PAGE_NAME ID1,ID2 OUTPUT.json`
+
+宿主把文件中的 fileKey 和 code 交给 Figma 执行。支持简单容器、纯色矩形、单样式文字和内嵌 SVG 路径。路径数据无损压缩。超过 49000 字符、同名画板或页面顶层 ID 变化时停止。原始 JSON 可能合并路径，字重按可用样式近似，导入后需对照源稿。请求文件含设计数据，勿公开。原有插件仍只支持空白页或新页。
+
 ## 首次使用
 
 1. 下载发布包并解压到固定目录。使用 Codex 时，可将整个 mastergo-to-figma 目录放进 `$CODEX_HOME/skills/`（默认 `~/.codex/skills/`）并重启。已安装同名定制版时请保留原目录，使用独立的 Codex 环境试用。
@@ -91,7 +99,7 @@ node scripts/bridge.cjs resolve ../my-job 0 retry 0
 
 默认固定布局，实例通常变为独立可编辑容器，变体关系、原型和组件库链接可能丢失。缺失字体可能替换为 Inter。手动模式可尝试恢复自动布局和同包实例关联。图片仍为位图。请抽查字体、位置、蒙版、效果和路径。结构检查不能证明视觉完全一致。
 
-运行 `node --test tests/bridge.test.cjs` 进行模拟编辑器与本机队列测试，需确保端口空闲。测试不覆盖真实客户端及各操作系统兼容性。项目与 MasterGo、Figma 无官方关联。MIT 许可仅适用于仓库代码，请自行确认设计稿及字体的使用授权。
+运行 `node --test tests/*.test.cjs` 进行模拟编辑器与本机队列测试，需确保端口空闲。测试不覆盖真实客户端及各操作系统兼容性。项目与 MasterGo、Figma 无官方关联。MIT 许可仅适用于仓库代码，请自行确认设计稿及字体的使用授权。
 
 ### 离线恢复旧图标和状态栏
 

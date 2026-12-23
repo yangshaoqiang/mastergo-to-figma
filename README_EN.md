@@ -4,6 +4,14 @@
 
 Rebuild supported design layers on new Figma pages or the current empty page. Text stays editable, image fills can be replaced and supported shapes remain vectors. Unsupported content is reported. This independent project is unaffiliated with either product.
 
+## Append one icon board to a populated page
+
+This optional route needs Node 18+, edit access and a host able to execute the Figma Plugin API. Verify the source export and read the destination page name and ordered top-level IDs first.
+
+`node scripts/append.cjs INPUT MASTERGO_URL FIGMA_URL PAGE_NAME ID1,ID2 OUTPUT.json`
+
+The command only creates a private request. Pass its fileKey and code to the host. Use a single-board Bridge package or absolute-positioned MasterGo JSON with inline SVG paths, simple frames, solid rectangles and single-style text. Compression is lossless. The adapter stops above 49,000 characters, on a name collision or changed root IDs. Check the result against the source for merged paths, approximate font weights and wrapping before reporting success. Keep requests private. The plugins retain their empty-page guard.
+
 ## Direct import into the current empty page
 
 Use Node.js 18+ and matching 0.6.0-beta plugins. Substitute your URLs and a new private job directory outside the repository.
@@ -60,7 +68,7 @@ Update both plugins and the server together. Keep old jobs with their original t
 
 For a single-board rebuild, choose one trusted .mg.json in the Figma plugin and enter a unique source root ID from pages[].nodes[].id in the optional repair field. A fresh page is created without merging edits from the previous import. Blank imports the whole package. Inspect the result manually. Supported solid single-path exports recover native shadows or blur and remove duplicate rotation. Nested Boolean positions are corrected and checked. Unknown filters and missing paths require review or a fresh export.
 
-Review reports and inspect the result. Fixed layouts, detached instances, flattened variant relationships and font substitutions are possible. Bitmaps remain bitmaps. Structural checks do not guarantee visual fidelity. Run `node --test tests/bridge.test.cjs` with the port free. Tests simulate editor APIs and exercise the local server. Real desktop and platform compatibility require separate testing.
+Review reports and inspect the result. Fixed layouts, detached instances, flattened variant relationships and font substitutions are possible. Bitmaps remain bitmaps. Structural checks do not guarantee visual fidelity. Run `node --test tests/*.test.cjs` with the port free. Tests simulate editor APIs and exercise the local server. Real desktop and platform compatibility require separate testing.
 
 ### Offline icon and status bar repair
 
