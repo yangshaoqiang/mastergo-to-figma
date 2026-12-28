@@ -96,7 +96,7 @@ test('queue authentication, replay, batching, recovery and review',{timeout:1500
  async function rpc(role,body={},key=keys[role]){
   const identity=role==='mg'?{doc:plan[0].source,ids:['1:1','1:2','1:3']}:{doc:'DemoKey',fileKey:'DemoKey',nodeId:'1:2'}
   const r=await transport('http://127.0.0.1:38471/'+role,{method:'POST',headers:{Authorization:'Bearer '+key},
-   body:require('node:zlib').gzipSync(JSON.stringify({...identity,v:3,quality:4,release:'0.6.0-beta',action:'poll',session:'test-session',rid:String(++serial),...body}))})
+   body:require('node:zlib').gzipSync(JSON.stringify({...identity,v:3,quality:4,release:'0.7.0-beta',action:'poll',session:'test-session',rid:String(++serial),...body}))})
   if(body.expectGzip)assert.equal(r.headers.get('content-encoding'),'gzip')
   return r.json()
  }
@@ -566,7 +566,7 @@ test('panels recover before assignment and preserve MasterGo page ID strings',as
   ctx.document.getElementById('key').value='test'
   fields.connect.onclick()
   const {nonce}=messages.pop()
-  await ctx.onmessage({data:{pluginMessage:{nonce,identity:true,release:'0.6.0-beta'}}})
+  await ctx.onmessage({data:{pluginMessage:{nonce,identity:true,release:'0.7.0-beta'}}})
   assert.equal(fields.go.disabled,false)
   assert.match(fields.log.textContent,/离线迁移/)
   if(app==='MasterGo'){
@@ -622,4 +622,17 @@ test('direct writes require empty page then unchanged top-level IDs',async()=>{
  assert.equal((await write(1,first.rootIds)).complete,true)
  assert.equal((await write(2,['3:2','3:1'])).complete,false)
  assert.equal(page.children.length,2)
+})
+
+test('recheck fixed-width amount wrapping and keep the original box',async()=>{
+ const ctx=importer()
+ const a={characters:'19.99',width:100,height:40,runs:[{start:0,end:5,size:36}]}
+ const node={characters:a.characters,letterSpacing:{unit:'PIXELS',value:0},relativeTransform:'original',
+  getRangeAllFontNames(){return []},get width(){return 100+4*this.letterSpacing.value},
+  get height(){return this.textAutoResize==='HEIGHT'&&this.width>=100?80:40},
+  resize(w,h){this.bounds=[w,h]}}
+ assert.equal(await ctx.fitLine(a,node),'spacing')
+ assert.ok(node.width<100)
+ assert.deepEqual(node.bounds,[100,40])
+ assert.equal(node.textAutoResize,'NONE')
 })

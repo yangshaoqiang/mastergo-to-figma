@@ -56,7 +56,7 @@ if(cmd==='doctor'){
    handshake:seen?'observed':'unknown',lastRequestSecondsAgo:age(seen?.time),
    inFlight:j.pages.some(p=>p.state===(role==='mg'?'exporting':'importing'))}
  })}))
- console.log(JSON.stringify({expected:'0.6.0-beta',heartbeatSecondsAgo:age(live.time),jobs},null,2))
+ console.log(JSON.stringify({expected:'0.7.0-beta',heartbeatSecondsAgo:age(live.time),jobs},null,2))
  process.exit()
 }
 if(cmd==='status'){
@@ -86,7 +86,7 @@ const sessions={},receipts=new Map()
 const clients={}
 function heartbeat(){save('activity.json',{time:Date.now(),clients})}
 function next(role,b){
- check(b.v===3&&b.quality===4&&b.release==='0.6.0-beta','请更新两端插件至 0.6.0-beta')
+ check(b.v===3&&b.quality===4&&b.release==='0.7.0-beta','请更新两端插件至 0.7.0-beta')
  const mg=role==='mg',j=data.jobs.find(x=>b.doc===(mg?x.source:x.target))
  check(j,'文件不在清单')
  if(!mg)check(!!j.direct===!!b.direct,'请核对在线写入模式和目标页面')

@@ -23,3 +23,7 @@
 
 !/scripts/append.cjs
 !/tests/append.test.cjs
+!/scripts/design.cjs
+!/scripts/compare.py
+!/scripts/migrate.cjs
+!/tests/compare_test.py

@@ -1,6 +1,6 @@
 ---
 name: mastergo-to-figma
-description: 使用 Bridge OSS 双端开发插件和本机队列，将 MasterGo 文件、页面、链接指定图层或选区迁移到 Figma 新页面或指定空白页，支持向已有页面追加单个图标画板，保留可编辑图层。适用于安装、配对、检查迁移进度、恢复中断、单画板修复和复核报告。
+description: 使用 Bridge OSS 双端开发插件和本机队列，将 MasterGo 文件、页面、链接指定图层或选区迁移到 Figma 新页面或指定空白页，支持向已有页面追加单个画板，保留可编辑图层。适用于安装、配对、检查迁移进度、恢复中断、单画板修复和复核报告。
 ---
 
 # MasterGo → Figma
@@ -10,9 +10,9 @@ description: 使用 Bridge OSS 双端开发插件和本机队列，将 MasterGo 
 先读目标元数据，检查在途任务。指定页面已有内容、来源链接带 layer_id 且用户要求迁入该页时，优先按以下后台追加流程操作。它独立于插件空白页模式。禁止覆盖、清空或擅自另建页。
 
 1. 确认 Figma 工具能执行 Plugin API，记录目标文件键、PAGE ID、页面名和按顺序排列的全部顶层 ID。同名、部分写入或在途状态先复核。只使用已核实源文件、页面、图层的单画板 .mg.json，或通过 MasterGo MCP 导出该层的原始 JSON（bound、attr.style、children、内嵌 SVG）。原始 JSON 无文件和页面标识时必须核实导出请求与源链接一致。保留前导零。禁止将截图当设计源。
-2. 在仓库外私有目录准备输入输出。执行 `node scripts/append.cjs INPUT 'MASTERGO_URL' 'FIGMA_URL' 'PAGE_NAME' 'ID1,ID2' OUTPUT.json`。需要 Node 18+。脚本只生成本机请求，不写 Figma。仅支持简单固定布局、纯色、单样式文本和内嵌路径。遇到不支持的结构或超过 49000 字符时停止此路径，保留源包并报告原因，禁止截断、栅格化或直接改写到别页。
+2. 在仓库外私有目录准备输入输出。执行 `node scripts/append.cjs INPUT 'MASTERGO_URL' 'FIGMA_URL' 'PAGE_NAME' 'ID1,ID2' OUTPUT.json`。需要 Node 18+。脚本只生成本机请求，不写 Figma。也可使用 README 中的 JSON 命令。按实测坐标重建嵌套布局、富文本、分隔线和内嵌路径，不恢复自动布局。遇到图片等不支持的结构、代码超过 49000 字符或请求超过 98000 字节时停止此路径，保留源包并报告原因，禁止截断、栅格化或直接改写到别页。
 3. 用宿主工具在内存读取输出 JSON，核实 fileKey，将 fileKey 和 code 原样交给 Figma use_figma 或兼容工具，按宿主要求补会话与描述，不将数据打印到对话或提交 Git。工具执行前会再次核对页面和顶层 ID，在最右侧留 160px 追加。超时和返回不明时先回读，找到画板则直接验证，出现残留则停下定位。只有确认未写入且无在途操作才可按宿主规则重试。
-4. 回读新节点及原顶层 ID，核对文本、矢量和图片、位置、重复项、replacements 和 adjustments。对照源截图检查标题换行、货币符号和渐变。review 或视觉不一致时仅修复本次新增层并再检查。报告字体替代、合并路径和未验证内容。不要将生成请求视为迁移成功。
+4. 回读新节点及原顶层 ID，核对文本、矢量和图片、位置、重复项、replacements 和 adjustments。能取得两端同尺度 PNG 时自动运行 `python3 scripts/compare.py SOURCE.png TARGET.png`，按 regions 复核差异。缺截图或 Python/Pillow 时标记视觉未验证。对照源截图检查标题换行、货币符号和渐变。review 或视觉不一致时仅修复本次新增层并再检查。报告字体替代、合并路径和未验证内容。不要将生成请求视为迁移成功。
 
 其他情况先选路径。已有可信 .mg.json 时优先离线。仅有两个链接、目标为指定空白页时优先 direct。先检查已有任务，避免重复创建。未安装时按第 1 步核实路径。已安装且仅离线时无需 Node 和 Bridge。首次注册才使用 manifest.json。不要为私有设计生成或发布专用插件，不用对话分片传输大包。
 
@@ -20,7 +20,7 @@ description: 使用 Bridge OSS 双端开发插件和本机队列，将 MasterGo 
 - 指定页在线任务运行 `node scripts/bridge.cjs direct DIR 'MASTERGO_URL' 'FIGMA_URL'`，使用完整链接。保留 file、page_id、layer_id 原始字符串。带 layer_id 只导出该层及其子树，找不到时停止，禁止扩大到整页。目标 node-id 必须是页面。先执行第 1 步，创建任务后跳过 batch，按第 3 步启动服务。在 Figma 打开该页并勾选「在线写入链接指定的当前空白页」，核对文件名及链接，无法读取文件 ID 时务必人工核实。首批要求空页，续批校验已有顶层 ID 及顺序。缺失字体映射只用用户指定的 JSON。
 - 在线批量新建页面使用 batch，保持指定页复选框未选中。首次连接失败后运行一次 doctor，停止两端并核实在途任务、实际写入及报告。确认未写入的页面可改用离线包，已有写入或状态未知时先复核。避免反复申请前台权限、重装或盲目重试。
 
-1. 运行 `node scripts/setup.cjs`。Node.js 18+，无 npm 依赖。脚本校验随附资源，registration 为 unchecked 表示客户端注册情况未知。首次注册按 README.md 提供两个 manifest 的绝对路径，确认服务和两个插件都来自同一份 0.6.0-beta 版，再复用已注册插件。保留客户端生成的 ID。旧版任务只用原版本查看，不跨版本续写。不要把本地资源、清单 ID 或旧版 Bridge 当成新版已注册的证据。找不到插件时按 setup 的 menu 导入，在开发中核实名称和路径。面板打开前若报 table index is out of bounds，先确认文件同步，获准后只刷新当前设计标签页并重试一次。仍失败请记录客户端版本和错误，勿反复重装。仅安装时到此为止。手动选区迁移按 README.md 操作。
+1. 运行 `node scripts/setup.cjs`。Node.js 18+，无 npm 依赖。脚本校验随附资源，registration 为 unchecked 表示客户端注册情况未知。首次注册按 README.md 提供两个 manifest 的绝对路径，确认服务和两个插件都来自同一份 0.7.0-beta 版，再复用已注册插件。保留客户端生成的 ID。旧版任务只用原版本查看，不跨版本续写。不要把本地资源、清单 ID 或旧版 Bridge 当成新版已注册的证据。找不到插件时按 setup 的 menu 导入，在开发中核实名称和路径。面板打开前若报 table index is out of bounds，先确认文件同步，获准后只刷新当前设计标签页并重试一次。仍失败请记录客户端版本和错误，勿反复重装。仅安装时到此为止。手动选区迁移按 README.md 操作。
 2. 批量任务使用用户提供的文件对应关系。项目链接无法枚举整个团队，确认范围，缺失的对应关系一次询问。清单参照 examples/plan.example.json，写到仓库外私有目录。每对文件一项，指定页面时使用 pages 字符串数组，整文件用 "all"。不把节点当成覆盖位置。先检查现有任务，避免重复创建。
 3. 批量新任务运行 `node scripts/bridge.cjs batch DIR PLAN`，DIR 是尚不存在的私有任务目录，PLAN 是清单路径。恢复时复用 DIR。以长期后台进程启动 `node scripts/bridge.cjs serve DIR`，保留进程句柄。仅向本机操作者提供本次两端临时码，不写入代码、报告或公开消息。提示操作者打开对应文件和插件，各自配对，Figma 端先核实文件再粘贴清单中的目标链接。多文件逐对连接。无需交出键鼠。
 4. 定期运行 `node scripts/bridge.cjs status DIR`。允许用户在其他窗口工作，提醒保持插件和主机在线，避免同时修改参与迁移的文件。无进展时运行 `node scripts/bridge.cjs doctor DIR`。结合进程、服务心跳、双端最近请求和在途任务判断。历史握手无法证明当前在线，长批次可能一直无请求。不要抢占连接或重复写入。暂停时先停止两端插件再关闭本次服务，说明在途写入可能需要复核。重启服务后重新配对。

@@ -1,6 +1,6 @@
 # MasterGo → Figma
 
-[English](README_EN.md) · MIT · v0.6.0-beta
+[English](README_EN.md) · MIT · v0.7.0-beta
 
 将 MasterGo 画板迁移到 Figma 新页面或指定的当前空白页。文字保留为文字，图片保留为可替换填充，支持的图形保留为矢量。遇到无法转换的内容会报告异常，不使用整页截图兜底。
 
@@ -10,13 +10,25 @@
 | 本机批量迁移 | 另需 Node.js 18+ 和可用的本机端口 38471，无 npm 包依赖 |
 | AI 管理任务 | 另需能运行本地命令的 Skill 客户端，例如 Codex。无需 Computer Use |
 
-## 向已有页面追加一个图标画板
+## 向已有页面追加一个画板
 
 可选后台流程需要 Node.js 18+、目标文件编辑权限及能执行 Figma Plugin API 的宿主。用 MasterGo MCP 导出指定画板的绝对定位 JSON 或准备单画板 Bridge 包，核实来源后按 SKILL.md 读取目标顶层 ID。运行以下命令只会在本机生成私有请求文件。
 
 `node scripts/append.cjs INPUT MASTERGO_URL FIGMA_URL PAGE_NAME ID1,ID2 OUTPUT.json`
 
-宿主把文件中的 fileKey 和 code 交给 Figma 执行。支持简单容器、纯色矩形、单样式文字和内嵌 SVG 路径。路径数据无损压缩。超过 49000 字符、同名画板或页面顶层 ID 变化时停止。原始 JSON 可能合并路径，字重按可用样式近似，导入后需对照源稿。请求文件含设计数据，勿公开。原有插件仍只支持空白页或新页。
+宿主核实 fileKey 后提交 fileKey 和 code。支持按实测坐标重建嵌套布局、分段富文本、圆角、单阴影、分隔线和内嵌 SVG 路径。自动布局规则不会保留。金额缺字体时会尝试 Roboto。请核对字重、换行和源稿已合并的路径。遇到不支持的图片或样式、代码超过 49000 字符、请求超过 98000 字节、画板重名或顶层 ID 变化时停止。需要改用 Bridge 时另选经授权的空白页或新页。请求含设计数据，保存在仓库外。
+
+### 跨 Agent 调用与视觉复核
+
+任意能运行本地命令的 Agent 可用 `node scripts/migrate.cjs < job.json`。将示例中的链接、文件路径、页面名和有序顶层 ID 换成实际值。prepared 仅表示请求已生成，写入仍需宿主执行。
+
+```json
+{"action":"prepare","input":"board.json","source":"MASTERGO_URL","destination":"FIGMA_PAGE_URL","pageName":"Design","ids":["1:2","1:3"],"output":"request.json"}
+```
+
+写入后用同尺寸、同倍率 PNG 运行 `python3 scripts/compare.py before.png after.png`，或把 job.json 换为 `{"action":"compare","source":"before.png","destination":"after.png"}`。仅此步骤需要 Python 3 和 Pillow（`python3 -m pip install Pillow`）。退出码 0 表示容差内，1 表示需复核尺寸或 regions 差异区域，2 表示执行错误。字体渲染也会产生差异，仍需回读图层确认可编辑性。
+
+运行 `node --test tests/*.test.cjs` 和 `python3 tests/compare_test.py` 验证。可将 MG_TEST_BOARD 指向仓库外的私有测试样本。
 
 ## 首次使用
 
@@ -36,7 +48,7 @@ node scripts/bridge.cjs direct ../direct-job 'https://mastergo.com/goto/demo?fil
 node scripts/bridge.cjs serve ../direct-job
 ```
 
-1. 打开源文件和目标页，在两端 0.6.0-beta 插件分别输入临时码。在 Figma 粘贴相同页面链接，勾选「在线写入链接指定的当前空白页」，核实文件后连接。客户端可能无法提供文件 ID，请人工核对。批量新建页时保持此选项关闭。
+1. 打开源文件和目标页，在两端 0.7.0-beta 插件分别输入临时码。在 Figma 粘贴相同页面链接，勾选「在线写入链接指定的当前空白页」，核实文件后连接。客户端可能无法提供文件 ID，请人工核对。批量新建页时保持此选项关闭。
 2. 有 layer_id 时仅导出该层及子层，未找到会停止。省略 layer_id 导出整页。保留 ID 前导零。较大的包在客户端支持时使用 gzip。首批要求空页，续批核对顶层 ID 和顺序。不要并行编辑目标页，内部属性变化无法靠 ID 检出。
 3. 另开终端执行 `node scripts/bridge.cjs status ../direct-job`。重启用原目录执行 serve 并重新配对。未完成的导出可恢复，写入状态不明时暂停复核。旧任务继续用原版。
 4. 可在连接或离线预览前填入缺失字体映射，如 `{"Source":"Replacement"}`。仅在原字体不可用时尝试替换。布尔图标的子层出现一致的小幅平移时，插件会尝试平移外层并记录 audit.aligned。核对报告、文字和图标，在线抽检仅覆盖每批一个可见顶层。
@@ -52,7 +64,7 @@ node scripts/bridge.cjs serve ../direct-job
 
 ## 连接诊断和文字适配
 
-- 在技能目录执行 `node scripts/setup.cjs` 查看名称、版本和清单路径。它只检查本地资源。MasterGo 桌面端从顶部拼图进入「开发插件 → 创建/添加插件」，选择清单，在「开发与发布 → 开发中」核实路径。两个面板都应显示 Bridge OSS 0.6.0-beta。更新已有插件时保留注册路径和客户端生成的 ID。
+- 在技能目录执行 `node scripts/setup.cjs` 查看名称、版本和清单路径。它只检查本地资源。MasterGo 桌面端从顶部拼图进入「开发插件 → 创建/添加插件」，选择清单，在「开发与发布 → 开发中」核实路径。两个面板都应显示 Bridge OSS 0.7.0-beta。更新已有插件时保留注册路径和客户端生成的 ID。
 - 若点击后面板未打开就出现 `table index is out of bounds`，先确认改动已同步，再由本人刷新当前设计标签页并重新打开插件。代理操作需事先获准。仍失败时保留客户端版本、插件版本和报错信息。此时插件可能尚未运行。
 - 新任务使用新版双端插件和服务。旧队列保留原版工具。运行 `node scripts/bridge.cjs doctor DIR` 查看服务心跳距今秒数（每 10 秒更新）、各文件两端握手记录、最近请求和在途状态。null 表示暂无记录。记录可能过期，长批次和完成后都可能没有新请求。不要仅凭超时重新写入。重启服务时重新配对。
 - 导入器实测疑似单行文本，优先微调简单文本字距，必要时按比例缩小字号，最多 10%。保留文本框和变换，跳过显式换行。缺字库时尝试 Noto Sans SC 或 Inter。检查 audit.textFit、fontReplacements 和日志。无法安全适配、可见蒙版或缺失裁剪矩阵时暂停复核。audit.reviewItems 提供源 ID、原因和读回时可取得的目标 ID。抽检复杂混排和换行，自动测量不能证明视觉一致。

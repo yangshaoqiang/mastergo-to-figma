@@ -1,20 +1,32 @@
 # MasterGo → Figma
 
-[中文](README.md) · MIT · v0.6.0-beta
+[中文](README.md) · MIT · v0.7.0-beta
 
 Rebuild supported design layers on new Figma pages or the current empty page. Text stays editable, image fills can be replaced and supported shapes remain vectors. Unsupported content is reported. This independent project is unaffiliated with either product.
 
-## Append one icon board to a populated page
+## Append one board to a populated page
 
 This optional route needs Node 18+, edit access and a host able to execute the Figma Plugin API. Verify the source export and read the destination page name and ordered top-level IDs first.
 
 `node scripts/append.cjs INPUT MASTERGO_URL FIGMA_URL PAGE_NAME ID1,ID2 OUTPUT.json`
 
-The command only creates a private request. Pass its fileKey and code to the host. Use a single-board Bridge package or absolute-positioned MasterGo JSON with inline SVG paths, simple frames, solid rectangles and single-style text. Compression is lossless. The adapter stops above 49,000 characters, on a name collision or changed root IDs. Check the result against the source for merged paths, approximate font weights and wrapping before reporting success. Keep requests private. The plugins retain their empty-page guard.
+Verify the fileKey and pass it and code to the host. The adapter uses measured positions for nested layouts, rich text, rounded corners, one shadow, dividers and inline SVG paths. Auto layout rules are lost. Check merged paths, font substitutions and wrapping. Unsupported images or styles, code over 49,000 characters, requests over 98,000 bytes, name collisions and changed root IDs stop the append. Keep requests private. Bridge plugins require an authorized empty or new page.
+
+### Agent interface and visual checks
+
+Run `node scripts/migrate.cjs < job.json` with actual links, paths, page name and ordered top-level IDs. A prepared request still needs host execution.
+
+```json
+{"action":"prepare","input":"board.json","source":"MASTERGO_URL","destination":"FIGMA_PAGE_URL","pageName":"Design","ids":["1:2","1:3"],"output":"request.json"}
+```
+
+Compare matching PNG exports at the same scale with `python3 scripts/compare.py before.png after.png` or use `{"action":"compare","source":"before.png","destination":"after.png"}` as job.json. Only comparison needs Python 3 and Pillow (`python3 -m pip install Pillow`). Exit codes are 0 within tolerance, 1 for dimension or region review, and 2 for errors. Font rendering can cause differences. Inspect layers for editability.
+
+Run `node --test tests/*.test.cjs` and `python3 tests/compare_test.py`. Keep optional MG_TEST_BOARD fixtures outside the repository.
 
 ## Direct import into the current empty page
 
-Use Node.js 18+ and matching 0.6.0-beta plugins. Substitute your URLs and a new private job directory outside the repository.
+Use Node.js 18+ and matching 0.7.0-beta plugins. Substitute your URLs and a new private job directory outside the repository.
 
 ```sh
 node scripts/setup.cjs
@@ -36,7 +48,7 @@ No pairing, Node or desktop automation is needed offline. Use manifest.json only
 
 ## Diagnostics and text fitting
 
-Run `node scripts/setup.cjs` for local resource checks and manifest paths. Verify registration in the client and check both panels for Bridge OSS 0.6.0-beta. Preserve client-generated IDs. If MasterGo reports `table index is out of bounds` before opening the panel, confirm synchronization and obtain permission before refreshing only the current design tab once.
+Run `node scripts/setup.cjs` for local resource checks and manifest paths. Verify registration in the client and check both panels for Bridge OSS 0.7.0-beta. Preserve client-generated IDs. If MasterGo reports `table index is out of bounds` before opening the panel, confirm synchronization and obtain permission before refreshing only the current design tab once.
 
 Run `node scripts/bridge.cjs doctor DIR` for service heartbeat age (updated every 10 seconds), previous authenticated requests per file and in-flight batches. Null means unknown. Old handshakes cannot establish current connectivity. Long batches may be quiet. Never replay writes based on silence alone.
 

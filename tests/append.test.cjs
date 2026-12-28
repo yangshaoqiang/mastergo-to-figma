@@ -76,3 +76,79 @@ test('raw design JSON preserves vector precision and rejects unsupported CSS',as
  raw.attr.style.push('transform: rotate(45deg)')
  assert.throws(()=>job(raw),/导出格式/)
 })
+
+const rawNode=(id,children=[],style=[],width=100,height=30)=>({
+ id,name:id,type:'frame',tag:'div',bound:{x:5,y:6,width,height},children,attr:{style}
+})
+test('nested measured flex, rich paragraph, shadow and dividers stay editable',async()=>{
+ const para=rawNode('3:1',[{type:'characters',text:'A🌟'},{tag:'span',attr:{style:['color: #FF0000','font-size: 18px']},children:[{type:'characters',text:'12'}]}],
+  ['font-family: missing','font-size: 16px','line-height: 24px','color: #000000'],400)
+ para.tag='p'
+ const bar=rawNode('3:2',[],['border-style: solid','border-color: #010101','border-bottom-width: 2px'],100,0)
+ const raw=rawNode('2:003',[rawNode('3:3',[para,bar],['display: flex','gap: 4px','border-radius: 5px','box-shadow: 0px -2px 5px 0px rgba(9,40,71,0.08)'])])
+ const f=mock(),ranges=[]
+ f.createRectangle=f.createFrame
+ f.createText=()=>({...f.createFrame(),width:80,setRangeFontName(){},setRangeFontSize(){},setRangeLineHeight(){},setRangeFills(...a){ranges.push(a)}})
+ const result=await run(f,raw)
+ assert.equal(result.texts,1)
+ assert.equal(result.replacements[1].face.family,'Roboto')
+ assert.deepEqual(ranges.map(r=>r.slice(0,2)),[[0,3],[3,5]])
+ assert.equal(ranges[1][2][0].color.r,1)
+ const card=f.page.children[1].children[0]
+ assert.equal(card.cornerRadius,5)
+ assert.equal(card.effects[0].offset.y,-2)
+ assert.equal(card.children[1].height,2)
+ assert.equal(card.children[1].relativeTransform[1][2],5)
+})
+test('restore padded SVG viewport on a vertical hairline and accept direct SVG children',()=>{
+ const {fromDesign}=require('../scripts/append.cjs')
+ const line=rawNode('3:1',[{type:'svg',id:'3:1',text:'<svg width="0" height="30" viewBox="0 0 2 32"><path d="M0 1L2 31Z"/></svg>'}],[],0,30)
+ const icon={...rawNode('3:2',[],[],40,40),type:'svg',text:fixture().pages[0].nodes[0].children[1].svg}
+ const raw=rawNode('2:003',[line,icon])
+ const [a,b]=fromDesign(raw,'1:002').pages[0].nodes[0].children
+ assert.deepEqual([a.width,a.height,a.matrix[0][2],a.matrix[1][2]],[2,32,4,5])
+ assert.match(a.svg,/width="2" height="32"/)
+ assert.equal(b.svg,icon.text)
+ job(raw)
+ icon.text='<svg width="40"><path d="M0 2"/><image href="bad"/></svg>'
+ assert.throws(()=>job(raw),/Bridge/)
+})
+test('reject discontinuous text ranges and missing image resources',()=>{
+ const p=fixture()
+ p.pages[0].nodes[0].children[0].runs[0].start=1
+ assert.throws(()=>job(p),/Bridge/)
+ assert.throws(()=>job(rawNode('2:003',[{...rawNode('3:1'),type:'img'}])),/导出格式/)
+})
+test('private full-board rehearsal in memory', {skip:!process.env.MG_TEST_BOARD},async()=>{
+ const input=JSON.parse(require('node:fs').readFileSync(process.env.MG_TEST_BOARD,'utf8'))
+ const f=mock()
+ f.createRectangle=f.createFrame
+ f.createText=()=>({...f.createFrame(),width:20,setRangeFills(){},setRangeLetterSpacing(){}})
+ f.createNodeFromSvg=svg=>{
+  const n=f.createFrame()
+  n.resize(...['width','height'].map(k=>Number(new RegExp(' '+k+'="([0-9.]+)"').exec(svg)[1])))
+  return n
+ }
+ const task=compile(input,source.replace('2:003',input.id),target,'demo',['1:1'])
+ const result=await new Function('figma','return (async()=>{'+task.code+'})()')(f)
+ const count=n=>1+n.children.reduce((acc,c)=>acc+count(c),0)
+ assert.equal(result.count,count(f.page.children[1]))
+ assert.equal(f.page.children.length,2)
+ console.log({layers:result.count,texts:result.texts,bytes:Buffer.byteLength(task.code)})
+})
+test('agent JSON CLI creates a private request once and never overwrites it',()=>{
+ const fs=require('node:fs'),path=require('node:path')
+ const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'append-'))
+ try{
+  const input=path.join(dir,'input.json'),output=path.join(dir,'request.json')
+  fs.writeFileSync(input,JSON.stringify(fixture()))
+  const request={action:'prepare',source,destination:target,pageName:'demo',ids:['1:1'],input,output}
+  const execute=()=>require('node:child_process').spawnSync(process.execPath,[require.resolve('../scripts/migrate.cjs')],{input:JSON.stringify(request),encoding:'utf8'})
+  const first=execute()
+  assert.equal(JSON.parse(first.stdout).status,'prepared')
+  assert.equal(first.status,0)
+  assert.equal(JSON.parse(fs.readFileSync(output)).fileKey,'demo')
+  if(process.platform!=='win32')assert.equal(fs.statSync(output).mode&0o077,0)
+  assert.equal(execute().status,2)
+ }finally{fs.rmSync(dir,{recursive:true,force:true})}
+})

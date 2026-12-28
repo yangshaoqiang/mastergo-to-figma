@@ -1,7 +1,7 @@
 <!doctype html><meta charset="utf-8"><style>
 body{font:14px/1.6 system-ui;color:#182f36;margin:24px}button,select,a{display:block;box-sizing:border-box;width:100%;padding:11px;border:1px solid #ddd;border-radius:8px;margin:14px 0;font:inherit}button,a{background:#006d63;color:white;cursor:pointer;text-align:center}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 monospace}button:disabled{opacity:.5}
 </style>
-<pre id="log"></pre><details><summary>Bridge OSS 0.6.0-beta · 在线迁移（指定页或批量）</summary>
+<pre id="log"></pre><details><summary>Bridge OSS 0.7.0-beta · 在线迁移（指定页或批量）</summary>
  <label>确认当前文件，粘贴 Figma 页面链接（批量新建页也可用画板链接）<input id="target" type="url" style="width:100%"></label>
  <label><input type="checkbox" id="confirmed">我已核对当前文件与链接一致（不同文件可有相同节点 ID）</label>
  <label><input type="checkbox" id="onlinePage">在线写入链接指定的当前空白页，续批仅追加到同一页</label>
@@ -225,7 +225,7 @@ onmessage=async e=>{
  const m=e.data.pluginMessage||e.data
  if(m.error&&!identity){session=null;$('onlinePage').disabled=$('target').disabled=$('fontMap').disabled=$('go').disabled=$('connect').disabled=$('key').disabled=false;$('log').textContent=m.error;return}
  if(m.identity&&!identity){
-  if(m.release!=='0.6.0-beta')return halt('插件入口与面板版本不一致，请同时更新 code.js 和 ui.html')
+  if(m.release!=='0.7.0-beta')return halt('插件入口与面板版本不一致，请同时更新 code.js 和 ui.html')
   identity={direct:m.direct,release:m.release,doc:m.doc,fileKey:m.fileKey,nodeId:m.nodeId,verifiedKey:m.verifiedKey};return poll()}
  if(m.status){$('log').textContent=m.status;return}
  if(active===null||!(m.pack||m.done||m.error))return

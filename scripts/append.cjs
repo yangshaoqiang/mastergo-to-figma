@@ -35,49 +35,7 @@ function decode(input){
  }
  return JSON.parse(raw)
 }
-// Narrow adapter for absolute-positioned MasterGo JSON with inline vectors.
-function fromDesign(data,pageId){
- let count=0
- function solid(hex){
-  check(/^#[a-f0-9]{6}$/i.test(hex),'需要纯色')
-  const [r,g,b]=hex.slice(1).match(/../g).map(v=>parseInt(v,16)/255)
-  return [{type:'SOLID',color:{r,g,b,a:1}}]
- }
- function convert(a){
-  const msg='不支持的导出格式 '+a.id
-  check(a.type==='frame'&&!a.isSkip&&!a.isVirtual&&a.bound&&a.children&&['div','span'].includes(a.tag),msg)
-  const style=Object.fromEntries(a.attr.style.map(s=>{
-   const i=s.indexOf(':')
-   return [s.slice(0,i),s.slice(i+1).trim()]
-  }))
-  check(Object.keys(style).every(k=>['width','height','background','overflow','position','left','top','z-index',
-    'color','font-size','font-family','font-weight','line-height','text-align'].includes(k))&&
-    (!style.position||style.position===(a===data?'relative':'absolute'))&&
-    (!style.overflow||style.overflow==='hidden'),msg)
-  const {x,y,width,height}=a.bound
-  count++
-  const n={id:a.id,name:a.name,width,height,matrix:[[1,0,x],[0,1,y]],fills:style.background?solid(style.background):[]}
-  const child=a.children[0]
-  if(a.tag==='span'){
-   check(!style.background&&a.children.length===1&&child.type==='characters'&&['left','center','right'].includes(style['text-align']||'left'),msg)
-   const pixels=k=>{check(/^\d+(\.\d+)?px$/.test(style[k]),msg);return parseFloat(style[k])}
-   const weight=Number(style['font-weight']||400)
-   check(weight>=300&&weight<=700,msg)
-   const font={family:style['font-family'],style:weight>=650?'Bold':weight>=550?'SemiBold':weight>=450?'Medium':'Regular'}
-   return {...n,type:'TEXT',characters:child.text,fills:solid(style.color),textAlignVertical:'CENTER',
-    textAlignHorizontal:(style['text-align']||'left').toUpperCase(),
-    runs:[{start:0,end:child.text.length,size:pixels('font-size'),line:pixels('line-height'),font}]}
-  }
-  if(child&&child.type==='svg'){
-   check(!style.background&&a.children.length===1&&child.id===a.id,msg)
-   if(/^<svg\s[^>]*>\s*<\/svg>$/.test(child.text))return {...n,type:'RECTANGLE'}
-   return {...n,type:'SVG',svg:child.text}
-  }
-  if(!child&&a!==data)return {...n,type:'RECTANGLE'}
-  return {...n,type:'FRAME',clipsContent:style.overflow==='hidden',children:a.children.map(convert)}
- }
- return {version:'mg-bridge-1',pages:[{id:pageId,nodes:[convert(data)]}],count}
-}
+const {fromDesign}=require('./design.cjs')
 function validate(pack,pageId,layerId){
  check(pack.version==='mg-bridge-1'&&pack.pages.length===1&&!pack.issues?.length,'需要无异常的单页包')
  const page=pack.pages[0],root=page.nodes[0]
@@ -90,16 +48,23 @@ function validate(pack,pageId,layerId){
   check(['FRAME','RECTANGLE','SVG','TEXT'].includes(a.type)&&a.width>0&&a.height>0&&
    [a.width,a.height].every(Number.isFinite)&&a.matrix?.length===2&&
    a.matrix.every(r=>r.length===3&&r.every(Number.isFinite)),fail)
-  check(!a.strokes?.length&&!a.effects?.length&&!a.isMask&&(!a.flexMode||a.flexMode==='NONE')&&
+  check(!a.strokes?.length&&(a.effects||[]).every(e=>e.type==="DROP_SHADOW"&&e.radius>=0&&[e.radius,e.spread,e.offset?.x,e.offset?.y,e.color?.r,e.color?.g,e.color?.b,e.color?.a].every(Number.isFinite))&&!a.isMask&&(!a.flexMode||a.flexMode==='NONE')&&
    (!a.blendMode||['NORMAL','PASS_THROUGH'].includes(a.blendMode))&&
    (!a.children?.length||a.type==='FRAME'),fail)
   check(a.cornerRadius==null||Number.isFinite(a.cornerRadius)&&a.cornerRadius>=0&&
    (!a.cornerRadius||['FRAME','RECTANGLE'].includes(a.type)),fail)
-  for(const f of a.fills||[])check((!f.blendMode||f.blendMode==='NORMAL')&&f.type==='SOLID'&&f.color&&[f.color.r,f.color.g,f.color.b].every(Number.isFinite),fail)
+  check(a.opacity==null||Number.isFinite(a.opacity)&&a.opacity>=0&&a.opacity<=1,fail)
+  const paints=arr=>{for(const f of arr||[])check((!f.blendMode||f.blendMode==='NORMAL')&&f.type==='SOLID'&&f.color&&[f.color.r,f.color.g,f.color.b,f.color.a??1].every(v=>Number.isFinite(v)&&v>=0&&v<=1),fail)}
+  paints(a.fills)
   if(a.type==='TEXT'){
-   const r=a.runs?.[0]
-   check(a.runs?.length===1&&a.characters&&r.start===0&&r.end===a.characters.length&&r.size>0&&r.font?.family&&r.font.style&&
-    (!r.fills?.length||JSON.stringify(r.fills)===JSON.stringify(a.fills)),fail)
+   check(typeof a.characters==='string'&&a.characters.length&&a.runs?.length,fail)
+   let position=0
+   for(const r of a.runs){
+    check(r.start===position&&Number.isInteger(r.end)&&r.end>position&&Number.isFinite(r.size)&&r.size>0&&r.font?.family&&r.font.style&&Number.isFinite(r.spacing??0),fail)
+    paints(r.fills)
+    position=r.end
+   }
+   check(position===a.characters.length,fail)
   }
   if(a.type==='SVG')check(/^<svg\s/i.test(a.svg)&&/<path\b[^>]*\sd=["']\s*[Mm][^"']*\d/i.test(a.svg)&&
    !/<(?:[\w-]+:)?(?:image|feImage|foreignObject|text|script|style|use)\b|data:image|\bhref\s*=|\bon\w+\s*=|url\(\s*[^#]/i.test(a.svg),fail)
@@ -120,15 +85,15 @@ async function append(root,target){
  guard()
  const fontsUsed=new Map(),replacements=[],fit=[],created=[]
  async function prepare(a){
-  if(a.type==='TEXT'){
-   const requested=a.runs[0].font
+  if(a.type==='TEXT')for(const r of a.runs){
+   const requested=r.font
    let face=requested
    if(!await font(face)){
-    face=await substituteFont(a.characters,requested,null)
+    face=await substituteFont(a.characters.slice(r.start,r.end),requested,null)
     if(!face)throw Error('无法加载字体 '+a.id)
-    replacements.push({id:a.id,requested,face})
+    replacements.push({id:a.id,start:r.start,requested,face})
    }
-   fontsUsed.set(a.id,face)
+   fontsUsed.set(r,face)
   }
   for(const c of a.children||[])await prepare(c)
  }
@@ -138,6 +103,8 @@ async function append(root,target){
  const right=p.children.reduce((a,b)=>a.x+a.width>b.x+b.width?a:b)
  const x=Math.max(...p.children.map(n=>{const b=n.absoluteBoundingBox||n;return b.x+b.width}))+160
  const y=right.y
+ const paints=arr=>(arr||[]).map(f=>({type:'SOLID',visible:f.isVisible!==false,
+  color:{r:f.color.r,g:f.color.g,b:f.color.b},opacity:f.color.a==null?1:f.color.a}))
  function build(a,parent){
   const n=a.type==='SVG'?figma.createNodeFromSvg(a.svg):a.type==='TEXT'?figma.createText():
    a.type==='RECTANGLE'?figma.createRectangle():figma.createFrame()
@@ -146,7 +113,7 @@ async function append(root,target){
   n.name=a.name
   if(a.type==='TEXT'){
    const r=a.runs[0]
-   n.fontName=fontsUsed.get(a.id)
+   n.fontName=fontsUsed.get(r)
    n.fontSize=r.size
    if(r.line>0)n.lineHeight={unit:'PIXELS',value:r.line}
    n.characters=a.characters
@@ -161,11 +128,23 @@ async function append(root,target){
     throw Error('SVG 尺寸或路径异常 '+a.id)
   }else{
    n.resize(a.width,a.height)
-   n.fills=(a.fills||[]).map(f=>({type:'SOLID',visible:f.isVisible!==false,
-    color:{r:f.color.r,g:f.color.g,b:f.color.b},opacity:f.color.a==null?1:f.color.a}))
+   n.fills=paints(a.fills)
+   if(a.type==='TEXT'){
+    for(const r of a.runs){
+     const i=r.start,j=r.end
+     if(a.runs.length>1){
+      n.setRangeFontName(i,j,fontsUsed.get(r))
+      n.setRangeFontSize(i,j,r.size)
+      if(r.line>0)n.setRangeLineHeight(i,j,{unit:'PIXELS',value:r.line})
+     }
+     if(r.fills)n.setRangeFills(i,j,paints(r.fills))
+     if(r.spacing)n.setRangeLetterSpacing(i,j,{unit:'PIXELS',value:r.spacing})
+    }
+   }
    if(a.type==='FRAME')n.clipsContent=!!a.clipsContent
    if(a.cornerRadius)n.cornerRadius=a.cornerRadius
   }
+  if(a.effects?.length)n.effects=a.effects
   if(a.blendMode)n.blendMode=a.blendMode
   if(a.locked)n.locked=true
   n.visible=a.visible!==false
@@ -181,7 +160,8 @@ async function append(root,target){
    const result=await fitLine(a,n)
    if(result)adjustments.push({source:a.id,destination:n.id,result})
   }
-  return {id:board.id,count:created.length,texts:fit.length,vectors:board.findAll(n=>n.type==='VECTOR').length,replacements,adjustments}
+  const review=adjustments.filter(x=>x.result==='review')
+  return {id:board.id,review,count:created.length,texts:fit.length,vectors:board.findAll(n=>n.type==='VECTOR').length,replacements,adjustments}
  }catch(e){
   for(const n of created.reverse())if(!n.removed)n.remove()
   throw e
@@ -207,7 +187,7 @@ function compile(pack,source,destination,name,ids){
  check(helpers&&helpers.includes('function fitLine'),'缺少文字适配器')
  const code=[helpers,decode.toString(),append.toString(),
   'return await append(decode('+JSON.stringify(encode(root))+'),'+JSON.stringify({id,key,name,ids})+')'].join('\n')
- check(code.length<=49000,'超过单次写入限制，请用 Bridge')
+ check(code.length<=49000&&Buffer.byteLength(JSON.stringify({fileKey:key,code}))<=98000,'超过单次写入限制，请用 Bridge')
  return {fileKey:key,code}
 }
 module.exports={compile,encode,decode,fromDesign}

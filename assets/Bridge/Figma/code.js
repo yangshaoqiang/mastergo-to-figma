@@ -20,6 +20,10 @@ async function mappedFont(map,f){
 }
 async function substituteFont(text,requested,fallback){
  const family=/[\u3400-\u9fff\u3000-\u303f\uff00-\uffef]/.test(text)?'Noto Sans SC':'Inter'
+ if(/^[¥￥$€£0-9:.,% +*-]+$/.test(text)){
+  const numeric={family:'Roboto',style:/bold|medium|heavy/i.test(requested&&requested.style||'')?'Medium':'Regular'}
+  if(await font(numeric))return numeric
+ }
  const style=(requested&&requested.style||'Regular').replace('Semibold','SemiBold')
  for(const weight of new Set([style,/bold|heavy|black/i.test(style)?'Bold':'Regular','Regular'])){
   const candidate={family,style:weight}
@@ -39,24 +43,33 @@ async function fitLine(a,n){
   if(!await font(face))return 'review'
  }
  const matrix=n.relativeTransform,w=a.width,spacing=n.letterSpacing
+ // Re-measure with the actual box width. Natural widths can round down.
+ function fits(){
+  if(n.width>w+.05)return false
+  n.textAutoResize='HEIGHT'
+  n.resize(w,a.height)
+  const ok=!(n.height>a.height+.5)
+  n.textAutoResize='WIDTH_AND_HEIGHT'
+  return ok
+ }
  const scale=k=>{for(const r of a.runs)n.setRangeFontSize(r.start,r.end,r.size*k)}
  try{
   n.textAutoResize='WIDTH_AND_HEIGHT'
   const measured=n.width
   if(!Number.isFinite(measured)||measured<=0)return 'review'
-  if(measured<=w+.05)return
-  const ratio=(w-.15)/measured
+  if(fits())return
+  const ratio=(w-Math.min(1,w*.025))/measured
   if(ratio>=.90&&a.runs.length===1&&/^[\x20-\x7e\u3400-\u9fff\uff00-\uffef]+$/.test(a.characters)&&a.characters.length>1&&spacing&&typeof spacing==='object'){
-   const delta=(w-measured-.15)/(a.characters.length-1)
-   if(delta>=-.06*a.runs[0].size){
-    n.letterSpacing={unit:'PIXELS',value:delta}
-    if(n.width<=w+.05)return 'spacing'
+   const delta=(w-measured-Math.min(1,w*.025))/(a.characters.length-1)
+   if(delta<0&&delta>=-.06*a.runs[0].size&&spacing.unit==='PIXELS'){
+    n.letterSpacing={unit:'PIXELS',value:spacing.value+delta}
+    if(fits())return 'spacing'
     n.letterSpacing=spacing
    }
   }
-  if(ratio>=.90&&a.runs.every(r=>r.size*ratio>=1)){
+  if(ratio<1&&ratio>=.90&&a.runs.every(r=>r.size*ratio>=1)){
    scale(ratio)
-   if(n.width<=w+.05)return 'size'
+   if(fits())return 'size'
    scale(1)
   }
   return 'review'
@@ -281,7 +294,7 @@ figma.ui.onmessage=async m=>{
     if(page.type!=='PAGE'||page.id!==figma.currentPage.id)throw Error('请先打开指定页面')
     binding.pageName=page.name
    }
-   send({identity:true,release:'0.6.0-beta',doc:binding.fileKey,...binding})}
+   send({identity:true,release:'0.7.0-beta',doc:binding.fileKey,...binding})}
   catch(e){binding=undefined;send({error:String(e)})}
   return
  }
