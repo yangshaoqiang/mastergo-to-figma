@@ -4,6 +4,42 @@
 
 Rebuild supported design layers on new Figma pages or the current empty page. Text stays editable, image fills can be replaced and supported shapes remain vectors. Unsupported content is reported. This independent project is unaffiliated with either product.
 
+[Download ZIP](https://github.com/yangshaoqiang/mastergo-to-figma/releases/download/v0.7.0-beta/mastergo-to-figma-v0.7.0-beta.zip) · [Manual setup and sample](#try-the-plugins) · [Batch jobs](#local-queue) · [FAQ](#faq)
+
+## Migrate your first board with an AI agent
+
+### 1. Send this prompt to your agent
+
+```text
+Install mastergo-to-figma v0.7.0-beta from https://github.com/yangshaoqiang/mastergo-to-figma.
+Check for an existing skill and preserve my settings. Use this agent's installation method and check dependencies.
+Verify both plugin versions and tell me which steps require my input in each app.
+Test with the sample in a blank test file. Leave my working files untouched.
+```
+
+Codex can load the folder from `$CODEX_HOME/skills/` (default `~/.codex/skills/`) after restart. Other skill-capable agents should load the whole folder containing SKILL.md using their own installer. Agents with local command access can [prepare requests and compare screenshots](#agent-interface-and-visual-checks). For chat-only tools, follow [manual setup](#try-the-plugins).
+
+Sign in to both desktop apps and register the development plugins on first use. Pair after starting the local service. Automation depends on local permissions. Try editing text and replacing an image in the [sample](examples/sample.mg.json).
+
+### 2. Replace the links and send this prompt
+
+```text
+Use mastergo-to-figma to migrate only the linked board into the specified Figma page.
+MasterGo board URL with layer_id — <source link>
+Figma page URL with no layers selected — <destination link>
+Keep text and vectors editable. Preserve existing content and append to its right.
+Stop if placement is unavailable. Read back the layers and report substitutions and unverified items.
+```
+
+Start with an empty page. Appending to a populated page requires a host that executes the Figma Plugin API. Check icons, amounts and wrapping after import.
+
+## FAQ
+
+- **Are links enough?** You need source export and destination edit access. If the agent cannot read the source, export a .mg.json with the MasterGo plugin.
+- **Can I keep working?** Use other windows during background jobs. Keep both plugins open and avoid editing the two files.
+- **Should I retry after a timeout?** Inspect the page and [job status](#diagnostics-and-text-fitting) for pending or completed writes first.
+- **Does every layer survive?** Merged paths cannot be split into their original layers. The append route uses measured coordinates and loses auto layout rules.
+
 ## Append one board to a populated page
 
 This optional route needs Node 18+, edit access and a host able to execute the Figma Plugin API. Verify the source export and read the destination page name and ordered top-level IDs first.
